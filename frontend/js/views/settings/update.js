@@ -16,6 +16,8 @@ export const isBusy = (status) => Boolean(status?.state) && !TERMINAL_STATES.inc
 export function updateText(status, fallbackVersion = "") {
   const version = status?.version || fallbackVersion;
   switch (status?.state) {
+    case "requested":
+      return t("update.requested");
     case "downloading":
       return t("update.downloading");
     case "verifying":

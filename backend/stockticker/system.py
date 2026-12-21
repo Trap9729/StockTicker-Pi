@@ -72,16 +72,21 @@ class Calibrator:
         self._bus = bus
         self._proc: asyncio.subprocess.Process | None = None
         self._task: asyncio.Task | None = None
+        self._starting = False  # slot reserved while the process is being spawned
 
     @property
     def running(self) -> bool:
-        return self._task is not None and not self._task.done()
+        return self._starting or (self._task is not None and not self._task.done())
 
     async def start(self) -> None:
         if self.running:
             raise CalibrationBusy()
-        self._proc = await self._run_bg([sys.executable, str(self._script), "--progress"])
-        self._task = asyncio.create_task(self._pump(self._proc), name="calibrate")
+        self._starting = True  # before the first await: a second caller must see the slot taken
+        try:
+            self._proc = await self._run_bg([sys.executable, str(self._script), "--progress"])
+            self._task = asyncio.create_task(self._pump(self._proc), name="calibrate")
+        finally:
+            self._starting = False
 
     async def _pump(self, proc: asyncio.subprocess.Process) -> None:
         finished = False  # a done/error line was seen: nothing more to report on exit

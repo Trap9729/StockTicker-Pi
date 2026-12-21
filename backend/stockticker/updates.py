@@ -11,12 +11,14 @@ import asyncio
 import json
 import logging
 import re
+import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import httpx
 
-from .atomic import atomic_write_json
+from .atomic import atomic_write_bytes, atomic_write_json
 from .config import Config
 from .events import EventBus
 from .proc import CmdResult, run_cmd
@@ -26,6 +28,8 @@ log = logging.getLogger(__name__)
 ERR_NO_GITHUB = "Ingen kontakt med GitHub"
 ERR_NO_REPO = "Inget repo inställt"
 ERR_START = "Kunde inte starta uppdateringen"
+ERR_NOT_STARTED = "Uppdateringen startade inte"
+START_TIMEOUT_S = 60.0
 TERMINAL_STATES = frozenset({"idle", "done", "failed", "rolled_back"})
 POLL_INTERVAL_S = 2.0
 UNIT = "stockticker-updater.service"
@@ -76,7 +80,9 @@ class UpdateManager:
         run: Callable[[list[str]], CmdResult] = run_cmd,
         bus: EventBus | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.time,
     ) -> None:
+        self._clock = clock
         self._config = config
         self._client = client
         self._run = run
@@ -99,37 +105,58 @@ class UpdateManager:
         return {"current": cfg.version, "latest": release.version, "available": available, "notes": release.notes}
 
     def request_install(self, version: str) -> None:
+        """Blocking (writes files, runs systemctl): call it via asyncio.to_thread.
+
+        The updater echoes `request_id` in every status.json it writes; this app never writes
+        status.json itself, so a stale or foreign status can never be mistaken for ours.
+        """
         cfg = self._config
-        atomic_write_json(cfg.update_dir / "request.json", {"version": version})
-        status_path = cfg.update_dir / "status.json"
+        request = {"version": version, "request_id": uuid.uuid4().hex, "requested_at": self._clock()}
+        try:
+            atomic_write_json(cfg.update_dir / "request.json", request)
+        except OSError as e:
+            log.error("could not write the update request: %s", e)
+            raise InstallError(ERR_START) from e
         if cfg.fake_hw:
-            # No updater on a dev PC: pretend it finished at once.
-            atomic_write_json(status_path, {"state": "done", "version": version})
-            return
-        # Replace a stale terminal status (e.g. last time's "done") so polling does not stop at once;
-        # the updater overwrites this as soon as it starts.
-        atomic_write_json(status_path, {"state": "downloading", "version": version})
-        result = self._run(["systemctl", "start", "--no-block", UNIT])
+            return  # no updater on a dev PC
+        try:
+            result = self._run(["systemctl", "start", "--no-block", UNIT])
+        except OSError as e:
+            log.error("starting %s failed: %s", UNIT, e)
+            raise InstallError(ERR_START) from e
         if result.returncode != 0:
-            status_path.unlink(missing_ok=True)
             log.error("starting %s failed (%s): %s", UNIT, result.returncode, result.stderr.strip())
             raise InstallError(ERR_START)
 
-    def status(self) -> dict:
+    def _read_json(self, name: str) -> dict | None:
         try:
-            data = json.loads((self._config.update_dir / "status.json").read_text("utf-8"))
+            data = json.loads((self._config.update_dir / name).read_text("utf-8"))
         except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def status(self) -> dict:
+        """Status of the latest request only: idle when none, `requested` until the updater answers."""
+        request = self._read_json("request.json")
+        if not request or not request.get("request_id"):
             return {"state": "idle"}
-        return data if isinstance(data, dict) and "state" in data else {"state": "idle"}
+        status = self._read_json("status.json")
+        if status and "state" in status and status.get("request_id") == request["request_id"]:
+            return status
+        # `systemctl start --no-block` succeeds even if the unit never gets going.
+        if self._clock() - float(request.get("requested_at") or 0) > START_TIMEOUT_S:
+            return {"state": "failed", "message": ERR_NOT_STARTED}
+        return {"state": "requested", "version": request.get("version")}
+
+    def is_busy(self) -> bool:
+        return self.status().get("state") not in TERMINAL_STATES
 
     def mark_ui_healthy(self, version: str) -> bool:
         """The updater waits for this file after switching versions. Only our own version counts."""
         if version != self._config.version:
             log.info("ui reported version %r, running %r: not marking healthy", version, self._config.version)
             return False
-        run_dir = self._config.run_dir
-        run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / "healthy").write_text(version, "utf-8")
+        atomic_write_bytes(self._config.run_dir / "healthy", version.encode("utf-8"))  # creates run_dir
         return True
 
     def start_polling(self) -> None:

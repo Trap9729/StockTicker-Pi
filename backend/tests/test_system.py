@@ -130,3 +130,22 @@ async def test_routes_about_and_calibrate(api):
     assert (await api.post("/api/system/calibrate")).status_code == 409
     assert (await api.post("/api/system/calibrate/cancel")).status_code == 204
     assert (await api.post("/api/system/calibrate")).status_code == 202
+
+
+async def test_concurrent_start_spawns_exactly_one_process(tmp_path):
+    script = _script(tmp_path, 'import time\ntime.sleep(30)\n')
+    spawned = []
+
+    async def slow_run_bg(args):
+        await asyncio.sleep(0.05)  # a real spawn yields: this is where the race lived
+        proc = await run_bg(args)
+        spawned.append(proc)
+        return proc
+
+    cal = Calibrator(script, slow_run_bg, EventBus())
+    results = await asyncio.gather(cal.start(), cal.start(), return_exceptions=True)
+    try:
+        assert len(spawned) == 1
+        assert sum(isinstance(r, CalibrationBusy) for r in results) == 1
+    finally:
+        await cal.cancel()

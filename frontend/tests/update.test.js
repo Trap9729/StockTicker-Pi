@@ -6,6 +6,7 @@ import { isBusy, updateText } from "../js/views/settings/update.js";
 
 test("updateText: every state, Swedish texts with X/message substituted", () => {
   assert.equal(updateText({ state: "idle" }), "");
+  assert.equal(updateText({ state: "requested", version: "1.3.0" }), "Startar uppdateringen…");
   assert.equal(updateText({ state: "downloading" }), "Laddar ner…");
   assert.equal(updateText({ state: "verifying" }), "Kontrollerar signatur…");
   assert.equal(updateText({ state: "installing" }), "Installerar…");
@@ -26,7 +27,7 @@ test("updateText: fallback version, unknown state", () => {
 });
 
 test("isBusy only for non-terminal states", () => {
-  for (const s of ["downloading", "verifying", "installing", "switching", "waiting_health"]) assert.equal(isBusy({ state: s }), true);
+  for (const s of ["requested", "downloading", "verifying", "installing", "switching", "waiting_health"]) assert.equal(isBusy({ state: s }), true);
   for (const s of ["idle", "done", "failed", "rolled_back"]) assert.equal(isBusy({ state: s }), false);
 });
 

@@ -105,7 +105,10 @@ async def test_request_install_writes_request_and_starts_unit(config):
     cfg = type(cfg)(**{**cfg.__dict__, "fake_hw": False})
     m, calls = _manager(cfg, _release_handler("v0.2.0"))
     m.request_install("0.2.0")
-    assert json.loads((cfg.update_dir / "request.json").read_text("utf-8")) == {"version": "0.2.0"}
+    req = json.loads((cfg.update_dir / "request.json").read_text("utf-8"))
+    assert set(req) == {"version", "request_id", "requested_at"}
+    assert req["version"] == "0.2.0" and len(req["request_id"]) == 32 and req["requested_at"] > 0
+    assert not (cfg.update_dir / "status.json").exists()  # the root updater owns status.json
     assert calls == [["systemctl", "start", "--no-block", "stockticker-updater.service"]]
 
 
@@ -121,32 +124,100 @@ async def test_request_install_fake_hw_skips_systemctl(config):
     m.request_install("0.2.0")
     assert calls == []
     assert (config.update_dir / "request.json").exists()
+    assert not (config.update_dir / "status.json").exists()
 
 
-def test_status_missing_and_present(config):
+async def test_request_install_oserror_becomes_install_error(config):
+    cfg = type(config)(**{**config.__dict__, "fake_hw": False})
+    m, _ = _manager(cfg, _release_handler("v0.2.0"))
+    (cfg.update_dir / "request.json").mkdir()  # a directory in the way: the atomic rename fails
+    with pytest.raises(InstallError):
+        m.request_install("0.2.0")
+
+
+class Clock:
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def _request_id(config):
+    return json.loads((config.update_dir / "request.json").read_text("utf-8"))["request_id"]
+
+
+def _write_status(config, **data):
+    (config.update_dir / "status.json").write_text(json.dumps(data), "utf-8")
+
+
+def test_status_without_request_is_idle(config):
     m, _ = _manager(config, _release_handler("v0.2.0"))
     assert m.status() == {"state": "idle"}
-    (config.update_dir / "status.json").write_text('{"state": "downloading"}', "utf-8")
-    assert m.status() == {"state": "downloading"}
-    (config.update_dir / "status.json").write_text("{torn", "utf-8")
+    _write_status(config, state="downloading", request_id="foreign")  # nobody asked: ignore
     assert m.status() == {"state": "idle"}
+
+
+def test_status_requested_then_matching_then_foreign(config):
+    clock = Clock()
+    m, _ = _manager(config, _release_handler("v0.2.0"), clock=clock)
+    m.request_install("0.2.0")
+    assert m.status() == {"state": "requested", "version": "0.2.0"}
+    _write_status(config, state="done", version="0.1.9", request_id="old-request")  # last time's result
+    assert m.status() == {"state": "requested", "version": "0.2.0"}
+    _write_status(config, state="installing", request_id=_request_id(config))
+    assert m.status()["state"] == "installing"
+    (config.update_dir / "status.json").write_text("{torn", "utf-8")
+    assert m.status()["state"] == "requested"
+
+
+def test_status_survives_app_restart(config):
+    m, _ = _manager(config, _release_handler("v0.2.0"))
+    m.request_install("0.2.0")
+    _write_status(config, state="switching", request_id=_request_id(config))
+    m2, _ = _manager(config, _release_handler("v0.2.0"))  # a new process: nothing in memory
+    assert m2.status()["state"] == "switching"
+
+
+def test_status_times_out_after_60s_without_matching_status(config):
+    clock = Clock()
+    m, _ = _manager(config, _release_handler("v0.2.0"), clock=clock)
+    m.request_install("0.2.0")
+    clock.now += 59
+    assert m.status()["state"] == "requested"
+    clock.now += 2
+    assert m.status() == {"state": "failed", "message": "Uppdateringen startade inte"}
+    _write_status(config, state="downloading", request_id=_request_id(config))  # it did start after all
+    assert m.status()["state"] == "downloading"
+
+
+def test_is_busy_follows_status(config):
+    clock = Clock()
+    m, _ = _manager(config, _release_handler("v0.2.0"), clock=clock)
+    assert m.is_busy() is False
+    m.request_install("0.2.0")
+    assert m.is_busy() is True
+    _write_status(config, state="done", request_id=_request_id(config))
+    assert m.is_busy() is False
+    m.request_install("0.3.0")
+    clock.now += 61  # never started: failed is terminal, a new try is allowed
+    assert m.is_busy() is False
 
 
 async def test_polling_publishes_until_terminal(config):
-    status_path = config.update_dir / "status.json"
     states = iter(["installing", "done"])
-    status_path.write_text('{"state": "downloading"}', "utf-8")
     bus = EventBus()
     q = bus.subscribe()
 
     async def fake_sleep(_):
-        status_path.write_text(json.dumps({"state": next(states)}), "utf-8")
+        _write_status(config, state=next(states), request_id=_request_id(config))
 
     m = UpdateManager(config, _client(_release_handler("v0.2.0")), run=lambda a: CmdResult(0, "", ""), bus=bus, sleep=fake_sleep)
+    m.request_install("0.2.0")
     m.start_polling()
     await asyncio.wait_for(m._poll_task, 2)
     got = [q.get_nowait() for _ in range(q.qsize())]
-    assert [e["state"] for e in got] == ["downloading", "installing", "done"]
+    assert [e["state"] for e in got] == ["requested", "installing", "done"]
     assert all(e["type"] == "update" for e in got)
 
 
@@ -184,7 +255,7 @@ async def test_route_check_and_install(make_api, config):
         r = await c.post("/api/update/install", json={"version": "0.2.0"})
         assert r.status_code == 202
         assert calls[-1][:3] == ["systemctl", "start", "--no-block"]
-        assert (await c.get("/api/update/status")).json() == {"state": "downloading", "version": "0.2.0"}
+        assert (await c.get("/api/update/status")).json() == {"state": "requested", "version": "0.2.0"}
         await c._transport.app.state.updates.stop()  # the 2 s poll would outlive the test
 
 
@@ -216,3 +287,51 @@ async def test_health_ui_only_for_own_version(make_api, config):
         r = await c.post("/api/health/ui", json={"version": config.version})
         assert r.status_code == 204
     assert (config.run_dir / "healthy").read_text("utf-8") == config.version
+
+
+async def test_install_refused_while_one_is_running(make_api, config):
+    cfg = type(config)(**{**_config(config).__dict__, "fake_hw": False})
+    c, calls = await make_api(_release_handler("v0.2.0"), cfg)
+    async with c:
+        assert (await c.post("/api/update/install", json={"version": "0.2.0"})).status_code == 202
+        first = (config.update_dir / "request.json").read_text("utf-8")
+        r = await c.post("/api/update/install", json={"version": "0.2.0"})
+        assert r.status_code == 409
+        assert r.json() == {"error": "Uppdatering pågår"}
+        assert (config.update_dir / "request.json").read_text("utf-8") == first
+        assert len(calls) == 1
+        await c._transport.app.state.updates.stop()
+
+
+async def test_route_install_runs_blocking_call_off_the_loop(make_api, config):
+    import threading
+
+    cfg = type(config)(**{**_config(config).__dict__, "fake_hw": False})
+    seen = []
+    loop_thread = threading.get_ident()
+
+    def run(args):
+        seen.append(threading.get_ident())
+        return CmdResult(0, "", "")
+
+    c, _ = await make_api(_release_handler("v0.2.0"), cfg, run=run)
+    async with c:
+        assert (await c.post("/api/update/install", json={"version": "0.2.0"})).status_code == 202
+        await c._transport.app.state.updates.stop()
+    assert seen and seen[0] != loop_thread
+
+
+async def test_route_install_oserror_is_500_message(make_api, config):
+    cfg = type(config)(**{**_config(config).__dict__, "fake_hw": False})
+    (cfg.update_dir / "request.json").mkdir()
+    c, _ = await make_api(_release_handler("v0.2.0"), cfg)
+    async with c:
+        r = await c.post("/api/update/install", json={"version": "0.2.0"})
+        assert (r.status_code, r.json()) == (500, {"error": "Kunde inte starta uppdateringen"})
+
+
+async def test_healthy_file_written_atomically(make_api, config):
+    c, _ = await make_api(_release_handler("v0.2.0"))
+    async with c:
+        await c.post("/api/health/ui", json={"version": config.version})
+    assert sorted(p.name for p in config.run_dir.iterdir()) == ["healthy"]  # no temp file left behind

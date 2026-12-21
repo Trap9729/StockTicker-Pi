@@ -40,11 +40,30 @@ export const getSeries = (symbol, period) => api("GET", `/api/series/${enc(symbo
 export const ackAlert = (id) => api("POST", `/api/alerts/${enc(id)}/ack`);
 
 // An older backend (or the static mount alone) answers 404/405: expected and ignored.
-export async function reportUiHealthy(version) {
-  try {
-    await api("POST", "/api/health/ui", { version });
-  } catch (err) {
-    if (!(err instanceof ApiError && (err.status === 404 || err.status === 405))) console.warn("ui health report failed", err);
+// A lost POST must not make the updater roll back, so network errors and 5xx are retried
+// after 1, 2, 4 and 8 s; any other answer (2xx, 404, 405, other 4xx) ends it.
+export const HEALTH_RETRY_MS = [1000, 2000, 4000, 8000];
+
+export async function reportUiHealthy(
+  version,
+  { post = () => api("POST", "/api/health/ui", { version }), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {},
+) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await post();
+      return;
+    } catch (err) {
+      const retryable = !(err instanceof ApiError) || err.status >= 500;
+      if (!retryable) {
+        if (err.status !== 404 && err.status !== 405) console.warn("ui health report failed", err);
+        return;
+      }
+      if (attempt >= HEALTH_RETRY_MS.length) {
+        console.warn("ui health report failed", err);
+        return;
+      }
+      await sleep(HEALTH_RETRY_MS[attempt]);
+    }
   }
 }
 

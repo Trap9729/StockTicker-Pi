@@ -32,6 +32,7 @@ from .updates import InstallError, UpdateManager
 log = logging.getLogger(__name__)
 
 ERR_NO_YAHOO = "Ingen kontakt med Yahoo"
+ERR_BUSY = "Uppdatering pågår"
 ERR_NOT_AVAILABLE = "Ingen ny version att installera"
 SSE_KEEPALIVE_S = 15.0
 
@@ -212,12 +213,14 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
 
     @app.post("/api/update/install", status_code=202, response_model=None)
     async def update_install(body: VersionBody) -> Response | dict:
+        if updates.is_busy():
+            return JSONResponse({"error": ERR_BUSY}, status_code=409)
         # Only what GitHub offers right now and is newer: never a version the client made up.
         check = await updates.check()
         if not check.get("available") or check.get("latest") != body.version:
             return JSONResponse({"error": ERR_NOT_AVAILABLE}, status_code=409)
         try:
-            updates.request_install(body.version)
+            await asyncio.to_thread(updates.request_install, body.version)  # systemctl can take seconds
         except InstallError as e:
             return JSONResponse({"error": str(e)}, status_code=500)
         updates.start_polling()

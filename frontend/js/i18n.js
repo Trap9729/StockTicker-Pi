@@ -161,6 +161,7 @@ export const sv = {
   "update.install": "Installera v{version}",
   "update.noContact": "Ingen kontakt med GitHub",
   "update.startFailed": "Kunde inte starta uppdateringen",
+  "update.requested": "Startar uppdateringen…",
   "update.downloading": "Laddar ner…",
   "update.verifying": "Kontrollerar signatur…",
   "update.installing": "Installerar…",
