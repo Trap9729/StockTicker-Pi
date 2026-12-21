@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stockticker-updater"
+version = "0.1.0"
+description = "Root-side installer for signed StockTicker releases (atomic switch, health check, rollback)"
+# Runs with the Pi's system /usr/bin/python3 (Bookworm: 3.11) and apt python3-cryptography (38.0.x).
+# Deliberately independent of the `stockticker` app package: a broken app release must never be
+# able to break the updater that has to roll it back.
+requires-python = ">=3.11"
+dependencies = ["cryptography>=38"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools]
+packages = ["stockticker_updater"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]

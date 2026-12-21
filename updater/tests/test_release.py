@@ -1,0 +1,200 @@
+import json
+import os
+import tarfile
+
+import pytest
+from conftest import make_tarball
+
+from stockticker_updater import release
+from stockticker_updater.release import BuildError, PackageError
+from stockticker_updater.versions import is_newer, parse_version
+
+
+# --- versions ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("s,expected", [("0.1.0", (0, 1, 0)), ("1.20.300", (1, 20, 300)), ("0.0.0", (0, 0, 0))])
+def test_parse_version_strict_ok(s, expected):
+    assert parse_version(s) == expected
+
+
+@pytest.mark.parametrize("s", [
+    "v0.1.0", "0.1", "0.1.0.0", "0.1.0\n", " 0.1.0", "01.1.0", "0.1.0-rc1", "../0.1.0", "0.1.0/..",
+    "0.1.0/../../etc", "", None, 1, "٠.١.٠", "0.1.0 ", "1234567.0.0",
+])
+def test_parse_version_rejects(s):
+    assert parse_version(s) is None
+
+
+def test_is_newer():
+    assert is_newer("0.10.0", "0.9.9")
+    assert not is_newer("0.2.0", "0.2.0")
+    assert not is_newer("0.1.0", "0.2.0")
+    assert not is_newer("bad", "0.1.0")
+    assert is_newer("0.1.0", None)
+
+
+# --- fetch ------------------------------------------------------------------------------------
+
+def test_fetch_uses_release_asset_urls():
+    got = []
+
+    def http_get(url):
+        got.append(url)
+        return b"T" if url.endswith(".tar.gz") else b"S"
+
+    assert release.fetch("o/r", "1.2.3", http_get) == (b"T", b"S")
+    assert got == [
+        "https://github.com/o/r/releases/download/v1.2.3/stockticker-1.2.3.tar.gz",
+        "https://github.com/o/r/releases/download/v1.2.3/stockticker-1.2.3.tar.gz.sig",
+    ]
+
+
+@pytest.mark.parametrize("repo,version", [("", "1.2.3"), ("o/r/x", "1.2.3"), ("o/r?x=1", "1.2.3"),
+                                          ("o/r", "../1.2.3"), ("o/r", "1.2")])
+def test_fetch_validates_inputs_before_any_request(repo, version):
+    def http_get(url):
+        raise AssertionError("must not be called")
+
+    with pytest.raises(ValueError):
+        release.fetch(repo, version, http_get)
+
+
+# --- unpack -----------------------------------------------------------------------------------
+
+def test_unpack_extracts_expected_tree(tmp_path):
+    dest = tmp_path / "0.3.0.partial"
+    release.unpack(make_tarball("0.3.0"), dest)
+    assert sorted(p.name for p in dest.iterdir()) == ["VERSION", "backend", "frontend", "release.json", "requirements.lock"]
+    assert (dest / "backend" / "stockticker" / "__init__.py").is_file()
+    if os.name != "nt":
+        assert os.stat(dest / "frontend" / "run.sh").st_mode & 0o111
+
+
+@pytest.mark.parametrize("extra", [
+    [("../evil", b"x")],
+    [("backend/../../evil", b"x")],
+    [("/etc/evil", b"x")],
+    [("backend/link", None, tarfile.SYMTYPE, "/etc/passwd")],
+    [("backend/hard", None, tarfile.LNKTYPE, "VERSION")],
+    [("backend/dev", None, tarfile.CHRTYPE, "")],
+    [("backend/fifo", None, tarfile.FIFOTYPE, "")],
+    [("extra.txt", b"x")],  # unexpected top-level entry
+    [("VERSION", b"0.3.0\n")],  # duplicate member: a later copy would silently win
+    [("backend\\..\\evil", b"x")],
+    [("./backend/x", b"x")],
+])
+def test_unpack_rejects_bad_members_and_leaves_dest_untouched(tmp_path, extra):
+    dest = tmp_path / "0.3.0.partial"
+    with pytest.raises(ValueError):
+        release.unpack(make_tarball("0.3.0", extra=extra), dest)
+    assert not dest.exists()
+    assert not (tmp_path / "evil").exists()
+
+
+def test_unpack_rejects_traversal(tmp_path):
+    dest = tmp_path / "0.3.0.partial"
+    with pytest.raises(ValueError):
+        release.unpack(make_tarball(extra=[("../evil", b"x")]), dest)
+    assert not dest.exists() and not (tmp_path / "evil").exists()
+
+
+@pytest.mark.parametrize("missing", ["VERSION", "release.json", "requirements.lock", "backend", "frontend"])
+def test_unpack_requires_exact_top_level(tmp_path, missing):
+    with pytest.raises(PackageError):
+        release.unpack(make_tarball(skip={missing}), tmp_path / "d")
+
+
+def test_unpack_rejects_version_as_directory(tmp_path):
+    tar = make_tarball(skip={"VERSION"}, extra=[("VERSION", None, tarfile.DIRTYPE, "")])
+    with pytest.raises(PackageError):
+        release.unpack(tar, tmp_path / "d")
+
+
+def test_unpack_rejects_garbage(tmp_path):
+    with pytest.raises(PackageError):
+        release.unpack(b"not a tarball", tmp_path / "d")
+    with pytest.raises(PackageError):
+        release.unpack(make_tarball()[:200], tmp_path / "d")  # truncated download
+    assert not (tmp_path / "d").exists()
+
+
+def test_unpack_refuses_existing_dest(tmp_path):
+    dest = tmp_path / "d"
+    dest.mkdir()
+    with pytest.raises(PackageError):
+        release.unpack(make_tarball(), dest)
+
+
+def test_unpack_without_data_filter_falls_back_to_safe_manual_extraction(tmp_path, monkeypatch):
+    # Bookworm's python3.11 may predate the tarfile filter backport (3.11.4).
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    dest = tmp_path / "d"
+    release.unpack(make_tarball("0.3.0"), dest)
+    assert (dest / "VERSION").read_text() == "0.3.0\n"
+    assert (dest / "frontend" / "index.html").read_bytes() == b"<!doctype html>"
+    if os.name != "nt":
+        assert os.stat(dest / "frontend" / "run.sh").st_mode & 0o777 == 0o755
+        assert os.stat(dest / "VERSION").st_mode & 0o777 == 0o644
+
+
+def test_unpack_failure_midway_removes_dest(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", boom)
+    monkeypatch.setattr(release, "_extract_manually", boom)
+    dest = tmp_path / "d"
+    with pytest.raises(OSError):
+        release.unpack(make_tarball(), dest)
+    assert not dest.exists()
+
+
+# --- manifest ---------------------------------------------------------------------------------
+
+def test_read_manifest(tmp_path):
+    release.unpack(make_tarball("0.3.0", deploy_level=2), tmp_path / "d")
+    assert release.read_manifest(tmp_path / "d") == {"version": "0.3.0", "deploy_level": 2}
+
+
+def test_peek_manifest_reads_from_memory():
+    assert release.peek_manifest(make_tarball("0.4.1", deploy_level=3)) == {"version": "0.4.1", "deploy_level": 3}
+
+
+@pytest.mark.parametrize("version_text,release_json", [
+    ("0.3", {"deploy_level": 1}), ("0.3.0", {}), ("0.3.0", {"deploy_level": "1"}),
+    ("0.3.0", {"deploy_level": True}), ("0.3.0", {"deploy_level": -1}), ("0.3.0", []),
+])
+def test_read_manifest_rejects_bad_content(tmp_path, version_text, release_json):
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "VERSION").write_text(version_text)
+    (d / "release.json").write_text(json.dumps(release_json))
+    with pytest.raises(PackageError):
+        release.read_manifest(d)
+
+
+# --- build ------------------------------------------------------------------------------------
+
+def test_build_venv_runs_hash_locked_install(tmp_path):
+    calls = []
+    d = tmp_path / "0.3.0"
+
+    def run(args):
+        calls.append(args)
+        return 0, "", ""
+
+    release.build_venv(d, run, tmp_path / "cache")
+    pip = str(d / "venv" / "bin" / "pip")
+    assert calls == [
+        ["python3", "-m", "venv", str(d / "venv")],
+        [pip, "install", "--require-hashes", "-r", str(d / "requirements.lock"), "--cache-dir", str(tmp_path / "cache")],
+        [pip, "install", "--no-deps", "-e", str(d / "backend")],
+    ]
+
+
+def test_build_venv_failure_raises(tmp_path):
+    def run(args):
+        return (1, "", "no space") if "--require-hashes" in args else (0, "", "")
+
+    with pytest.raises(BuildError):
+        release.build_venv(tmp_path / "d", run, tmp_path / "cache")

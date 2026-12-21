@@ -1,0 +1,196 @@
+"""Fetching, unpacking and building one release.
+
+Release assets (Global Constraints): tag vX.Y.Z with stockticker-X.Y.Z.tar.gz and
+stockticker-X.Y.Z.tar.gz.sig (raw Ed25519 signature over the tarball bytes). The tarball's top
+level is exactly VERSION, release.json, requirements.lock, backend/ and frontend/.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import shutil
+import tarfile
+import zlib
+from collections.abc import Callable
+from pathlib import Path
+
+from .versions import parse_version
+
+EXPECTED_TOP = frozenset({"VERSION", "release.json", "requirements.lock", "backend", "frontend"})
+TOP_FILES = frozenset({"VERSION", "release.json", "requirements.lock"})
+_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.-]{1,100}")
+
+RunFn = Callable[[list[str]], tuple[int, str, str]]
+
+
+class PackageError(ValueError):
+    """The tarball or its manifest is malformed or unsafe."""
+
+
+class BuildError(RuntimeError):
+    """Creating the venv or installing into it failed."""
+
+
+def asset_urls(repo: str, version: str) -> tuple[str, str]:
+    if not isinstance(repo, str) or not _REPO.fullmatch(repo) or repo.split("/")[1] in (".", ".."):
+        raise ValueError(f"invalid repo {repo!r}")
+    if parse_version(version) is None:
+        raise ValueError(f"invalid version {version!r}")
+    tar = f"https://github.com/{repo}/releases/download/v{version}/stockticker-{version}.tar.gz"
+    return tar, tar + ".sig"
+
+
+def fetch(repo: str, version: str, http_get: Callable[[str], bytes]) -> tuple[bytes, bytes]:
+    tar_url, sig_url = asset_urls(repo, version)  # validates before any request
+    return http_get(tar_url), http_get(sig_url)
+
+
+# --- tarball ----------------------------------------------------------------------------------
+
+def _open(tar: bytes) -> tarfile.TarFile:
+    try:
+        return tarfile.open(fileobj=io.BytesIO(tar), mode="r:gz")
+    except (tarfile.TarError, EOFError, zlib.error, OSError) as e:
+        raise PackageError(f"not a gzip tarball: {e}") from e
+
+
+def _validated_members(tf: tarfile.TarFile) -> list[tarfile.TarInfo]:
+    """Every member checked before anything is written: only plain files and directories, no
+    absolute paths, no `..`, no links or devices, no duplicates, exactly the expected top level."""
+    try:
+        members = tf.getmembers()
+    except (tarfile.TarError, EOFError, zlib.error, OSError) as e:
+        raise PackageError(f"corrupt tarball: {e}") from e
+    seen: set[str] = set()
+    tops: set[str] = set()
+    for m in members:
+        name = m.name
+        if not name or "\\" in name or "\x00" in name or name.startswith("/"):
+            raise PackageError(f"unsafe member name {name!r}")
+        parts = name.rstrip("/").split("/")
+        if any(p in ("", ".", "..") for p in parts):
+            raise PackageError(f"unsafe member name {name!r}")
+        if not (m.isreg() or m.isdir()):
+            raise PackageError(f"member {name!r} is not a regular file or directory")
+        key = "/".join(parts)
+        if key in seen:
+            raise PackageError(f"duplicate member {name!r}")
+        seen.add(key)
+        top = parts[0]
+        if top not in EXPECTED_TOP:
+            raise PackageError(f"unexpected top-level entry {top!r}")
+        if top in TOP_FILES:
+            if len(parts) != 1 or not m.isreg():
+                raise PackageError(f"{top} must be a file")
+        elif len(parts) == 1 and not m.isdir():
+            raise PackageError(f"{top} must be a directory")
+        tops.add(top)
+    if tops != EXPECTED_TOP:
+        raise PackageError(f"missing top-level entries: {sorted(EXPECTED_TOP - tops)}")
+    return members
+
+
+def unpack(tar: bytes, dest: Path) -> None:
+    """Extract into `dest` (which must not exist). Validates first: a rejected tarball leaves no
+    trace; a failure during extraction removes `dest` again."""
+    dest = Path(dest)
+    if os.path.lexists(dest):
+        raise PackageError(f"{dest} already exists")
+    with _open(tar) as tf:
+        members = _validated_members(tf)
+        dest.mkdir()
+        try:
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(dest, members=members, filter="data")
+            else:  # python3.11 < 3.11.4 (Bookworm may ship one): same checks done by hand
+                _extract_manually(tf, members, dest)
+        except tarfile.TarError as e:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise PackageError(f"extraction refused: {e}") from e
+        except BaseException:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise
+
+
+def _extract_manually(tf: tarfile.TarFile, members: list[tarfile.TarInfo], dest: Path) -> None:
+    for m in members:
+        target = dest.joinpath(*m.name.rstrip("/").split("/"))
+        if m.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        src = tf.extractfile(m)
+        if src is None:
+            raise PackageError(f"cannot read {m.name!r}")
+        with src, open(target, "xb") as f:
+            shutil.copyfileobj(src, f)
+        os.chmod(target, 0o755 if m.mode & 0o100 else 0o644)  # like filter="data": no setuid, no o+w
+
+
+# --- manifest ---------------------------------------------------------------------------------
+
+def _parse_manifest(version_text: str, release_json_text: str) -> dict:
+    version = version_text.strip()
+    if parse_version(version) is None:
+        raise PackageError(f"bad VERSION {version_text!r}")
+    try:
+        data = json.loads(release_json_text)
+    except ValueError as e:
+        raise PackageError(f"release.json is not JSON: {e}") from e
+    level = data.get("deploy_level") if isinstance(data, dict) else None
+    if type(level) is not int or level < 0:  # type(): bool is an int subclass
+        raise PackageError(f"bad deploy_level {level!r}")
+    return {"version": version, "deploy_level": level}
+
+
+def read_manifest(directory: Path) -> dict:
+    """{"version": str, "deploy_level": int} from an unpacked release's VERSION + release.json."""
+    d = Path(directory)
+    try:
+        return _parse_manifest((d / "VERSION").read_text("utf-8"), (d / "release.json").read_text("utf-8"))
+    except (OSError, UnicodeDecodeError) as e:
+        raise PackageError(f"cannot read manifest: {e}") from e
+
+
+def peek_manifest(tar: bytes) -> dict:
+    """The manifest straight from the (already verified) tarball, before anything touches disk."""
+    with _open(tar) as tf:
+        members = {m.name: m for m in _validated_members(tf)}
+
+        def text(name: str) -> str:
+            f = tf.extractfile(members[name])
+            if f is None:
+                raise PackageError(f"cannot read {name}")
+            try:
+                return f.read().decode("utf-8")
+            except UnicodeDecodeError as e:
+                raise PackageError(f"{name} is not UTF-8") from e
+
+        return _parse_manifest(text("VERSION"), text("release.json"))
+
+
+# --- build ------------------------------------------------------------------------------------
+
+def build_venv(directory: Path, run: RunFn, pip_cache: Path) -> None:
+    """Create directory/venv and install the hash-locked deps plus the app into it.
+
+    Runs in the release's FINAL path (releases/<v>): venv scripts hard-code absolute paths.
+    The app is installed editable (-e) on purpose: stockticker/config.py finds VERSION and
+    frontend/ relative to its own source file (parents[2] == releases/<v>); a regular install
+    into site-packages would make the app look for them inside the venv and fail to start.
+    """
+    d = Path(directory)
+    venv = d / "venv"
+    pip = str(venv / "bin" / "pip")
+    steps = [
+        ["python3", "-m", "venv", str(venv)],
+        [pip, "install", "--require-hashes", "-r", str(d / "requirements.lock"), "--cache-dir", str(pip_cache)],
+        [pip, "install", "--no-deps", "-e", str(d / "backend")],
+    ]
+    for args in steps:
+        rc, _out, err = run(args)
+        if rc != 0:
+            raise BuildError(f"{' '.join(args[:3])} failed ({rc}): {err.strip()[-2000:]}")
