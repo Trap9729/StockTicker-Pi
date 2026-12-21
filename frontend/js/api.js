@@ -39,8 +39,7 @@ export const searchStocks = (q) => api("GET", `/api/search?q=${enc(q)}`);
 export const getSeries = (symbol, period) => api("GET", `/api/series/${enc(symbol)}?period=${enc(period)}`);
 export const ackAlert = (id) => api("POST", `/api/alerts/${enc(id)}/ack`);
 
-// The endpoint arrives with the update task; until then the static mount answers 404 (GET)
-// or 405 (POST), both expected and ignored.
+// An older backend (or the static mount alone) answers 404/405: expected and ignored.
 export async function reportUiHealthy(version) {
   try {
     await api("POST", "/api/health/ui", { version });

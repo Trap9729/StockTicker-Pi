@@ -139,6 +139,28 @@
 .results { margin-top: 6px; }
 .limitform { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
 
+/* Update and system screens */
+.update-result { font-size: 1.4rem; font-weight: 600; margin: 8px 0; }
+.update-progress { font-size: 1.3rem; color: var(--accent); margin: 8px 0; min-height: 1.4em; }
+.update-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; margin: 8px 0; padding: 12px; border-radius: 12px; background: var(--surface-2); font: inherit; font-size: 1.05rem; touch-action: pan-y; }
+.about { display: grid; grid-template-columns: max-content 1fr; gap: 8px 24px; margin: 0; }
+.about dt { color: var(--text-2); }
+.about dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Touch calibration: covers everything, cross in the current corner, Avbryt in the centre only */
+.calibrate { position: fixed; inset: 0; z-index: 40; background: #000; }
+.calibrate-cross { position: absolute; width: 80px; height: 80px; }
+.calibrate-cross::before, .calibrate-cross::after { content: ""; position: absolute; background: #fff; }
+.calibrate-cross::before { left: 50%; top: 0; width: 4px; height: 100%; margin-left: -2px; }
+.calibrate-cross::after { top: 50%; left: 0; height: 4px; width: 100%; margin-top: -2px; }
+.calibrate-cross.tl { left: 20px; top: 20px; }
+.calibrate-cross.tr { right: 20px; top: 20px; }
+.calibrate-cross.br { right: 20px; bottom: 20px; }
+.calibrate-cross.bl { left: 20px; bottom: 20px; }
+.calibrate-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; pointer-events: none; }
+.calibrate-center .sbtn { pointer-events: auto; }
+.calibrate-text { margin: 0; font-size: 1.8rem; font-weight: 600; text-align: center; padding: 0 140px; }
+
 /* Unsaved-changes dialog */
 .dialog-overlay { position: fixed; inset: 0; z-index: 25; display: grid; place-items: center; background: #000b; }
 .dialog { min-width: 440px; padding: 28px; border-radius: 18px; background: var(--surface-2); border: 1px solid var(--line-strong); }

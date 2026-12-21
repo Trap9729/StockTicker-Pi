@@ -15,7 +15,9 @@ import { BOARD_HASH, SETTINGS_HASH } from "./route.js";
 import { frame } from "./screen.js";
 import { renderStockEditor } from "./stock-editor.js";
 import { renderStocks } from "./stocks.js";
+import { renderSystem } from "./system.js";
 import { btn, dialog } from "./ui.js";
+import { renderUpdate } from "./update.js";
 
 const TILES = [
   { key: "stocks", hash: "#/settings/stocks" },
@@ -100,9 +102,13 @@ export function renderSettings(root, state) {
       case "stock":
         current = renderStockEditor(ctx, route.id, lastList);
         break;
-      case "wifi":
       case "system":
+        current = renderSystem(ctx);
+        break;
       case "update":
+        current = renderUpdate(ctx);
+        break;
+      case "wifi":
         current = placeholder(ctx, `settings.tile.${screen}`);
         break;
       default:

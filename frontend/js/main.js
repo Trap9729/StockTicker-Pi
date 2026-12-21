@@ -1,5 +1,6 @@
 import { mergeAlerts, showAlerts } from "./alerts.js";
 import { getState, openEvents, reportUiHealthy } from "./api.js";
+import { emitEvent } from "./event-hub.js";
 import { t } from "./i18n.js";
 import { initKeyboard } from "./keyboard.js";
 import { isKioskHost } from "./keyboard-logic.js";
@@ -95,6 +96,7 @@ function onEvent(ev) {
       state.summary = ev.alerts.length || null; // own banner line, dismissed independently
       break;
     default:
+      emitEvent(ev); // update progress, calibration steps: whoever has that screen open
       return;
   }
   scheduleDraw();
