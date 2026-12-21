@@ -82,6 +82,7 @@ function onEvent(ev) {
       break;
     case "settings":
       state.settings = ev.settings;
+      settingsView?.rebase();
       break;
     case "alert":
       state.alerts = mergeAlerts(state.alerts, [ev.alert]);

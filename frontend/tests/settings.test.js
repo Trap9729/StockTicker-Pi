@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError } from "../js/api.js";
 import { ELEMENTS } from "../js/elements.js";
-import { createEditor } from "../js/views/settings/editor.js";
+import { createEditor, mergeArmed } from "../js/views/settings/editor.js";
 import { parseRoute, stockHash } from "../js/views/settings/route.js";
 import { dropIndex } from "../js/views/settings/ui.js";
 import {
@@ -356,4 +356,58 @@ test("editor.save ignores a second tap while one is in flight", async () => {
   release(editor.settings);
   assert.equal(await first, true);
   assert.equal(puts.length, 1);
+});
+
+// ---- backend-owned limit state (armed) ----------------------------------------------
+
+const withLimit = (armed) => {
+  const s = settingsWith("A");
+  s.stocks[0].limits = [{ id: "L1", direction: "above", level: 10, repeat: false, margin_pct: 0.5, armed }];
+  return s;
+};
+const armedOf = (s) => s.stocks[0].limits.map((l) => l.armed);
+
+test("mergeArmed takes armed from live for known limit ids, keeps new limits armed, never mutates", () => {
+  const work = withLimit(true);
+  work.stocks[0].limits.push({ id: "NEW", direction: "below", level: 1, repeat: false, margin_pct: 0.5, armed: true });
+  const live = withLimit(false);
+  const out = mergeArmed(work, live);
+  assert.deepEqual(armedOf(out), [false, true]);
+  assert.deepEqual(armedOf(work), [true, true]);
+});
+
+test("save keeps armed=false set by the backend after the screen opened", async () => {
+  const { state, puts, editor } = fakeEditor((s) => s);
+  state.settings = withLimit(true);
+  const e = createEditor(state, { put: async (s) => (puts.push(s), s), toast: () => {} });
+  state.settings = withLimit(false); // a limit fired while the screen was open
+  e.set(addStock(e.settings, { symbol: "B", name: "B" }).settings);
+  await e.save();
+  assert.deepEqual(armedOf(puts[0]), [false]);
+  assert.equal(editor.isDirty(), false);
+});
+
+test("rebase on a clean working copy adopts the new live settings", () => {
+  const state = { settings: withLimit(true) };
+  const e = createEditor(state, { put: async (s) => s, toast: () => {} });
+  state.settings = { ...withLimit(false), display: { mode: "grid", rows_per_page: 3, page_seconds: 20 } };
+  assert.equal(e.rebase(), true);
+  assert.deepEqual(armedOf(e.settings), [false]);
+  assert.equal(e.settings.display.mode, "grid");
+  assert.equal(e.isDirty(), false);
+  assert.equal(e.rebase(), false); // nothing new
+});
+
+test("rebase on a dirty working copy keeps the edits but takes the new armed", () => {
+  const state = { settings: withLimit(true) };
+  const e = createEditor(state, { put: async (s) => s, toast: () => {} });
+  e.set(addStock(e.settings, { symbol: "B", name: "B" }).settings);
+  state.settings = withLimit(false);
+  e.rebase();
+  assert.equal(e.settings.stocks.length, 2);
+  assert.deepEqual(armedOf(e.settings), [false]);
+  assert.equal(e.isDirty(), true);
+  // and a clean-but-armed-changed copy stays clean after reverting the edit
+  e.set(removeStock(e.settings, e.settings.stocks[1].id));
+  assert.equal(e.isDirty(), false);
 });

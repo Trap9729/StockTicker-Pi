@@ -212,5 +212,12 @@ export function renderStocks(ctx) {
   }
 
   showList();
-  return { root: wrap, editor, destroy: stopSearch };
+  return {
+    root: wrap,
+    editor,
+    destroy() {
+      stopSearch();
+      document.activeElement?.blur?.(); // closes the on-screen keyboard when leaving by hashchange
+    },
+  };
 }

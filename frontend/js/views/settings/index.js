@@ -31,6 +31,7 @@ export function renderSettings(root, state) {
   root.replaceChildren(host);
   let current = null; // { root, editor?, destroy() }
   let closeDialog = null;
+  let lastRoute = null;
   let lastList = "#/settings/stocks"; // where the stock editor's back button goes
 
   function go(hash) {
@@ -78,6 +79,7 @@ export function renderSettings(root, state) {
   }
 
   function show(route) {
+    lastRoute = route;
     current?.destroy();
     closeDialog?.();
     closeDialog = null;
@@ -111,6 +113,10 @@ export function renderSettings(root, state) {
 
   return {
     show,
+    // state.settings changed (SSE): sync the open screen's working copy, redraw if it adopted new settings.
+    rebase() {
+      if (current?.editor?.rebase() && lastRoute) show(lastRoute);
+    },
     destroy() {
       current?.destroy();
       closeDialog?.();
