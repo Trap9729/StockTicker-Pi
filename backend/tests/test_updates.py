@@ -335,3 +335,42 @@ async def test_healthy_file_written_atomically(make_api, config):
     async with c:
         await c.post("/api/health/ui", json={"version": config.version})
     assert sorted(p.name for p in config.run_dir.iterdir()) == ["healthy"]  # no temp file left behind
+
+
+async def test_concurrent_installs_serialised(config):
+    cfg = type(config)(**{**_config(config).__dict__, "fake_hw": False})
+    calls: list[list[str]] = []
+    writes = []
+
+    async def slow_handler(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.1)  # the GitHub round trip where the old guard let a second POST through
+        return _release_handler("v0.2.0")(request)
+
+    app = create_app(
+        cfg,
+        deps=Deps(source=FakeSource(seed=1), update_client=_client(slow_handler), run=lambda a: calls.append(a) or CmdResult(0, "", "")),
+    )
+    orig = app.state.updates.request_install
+
+    def counting(version):
+        writes.append(version)
+        orig(version)
+
+    app.state.updates.request_install = counting
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        rs = await asyncio.gather(*(c.post("/api/update/install", json={"version": "0.2.0"}) for _ in range(2)))
+        await app.state.updates.stop()
+    assert sorted(r.status_code for r in rs) == [202, 409]
+    assert writes == ["0.2.0"] and len(calls) == 1
+
+
+def test_request_json_stays_for_the_whole_sequence(config):
+    """Contract: the updater never deletes request.json; the next request replaces it."""
+    m, _ = _manager(config, _release_handler("v0.2.0"))
+    m.request_install("0.2.0")
+    req = config.update_dir / "request.json"
+    assert req.exists() and m.status()["state"] == "requested" and m.is_busy()
+    _write_status(config, state="installing", request_id=_request_id(config))
+    assert req.exists() and m.status()["state"] == "installing" and m.is_busy()
+    _write_status(config, state="done", version="0.2.0", request_id=_request_id(config))
+    assert req.exists() and m.status()["state"] == "done" and not m.is_busy()

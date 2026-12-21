@@ -136,7 +136,11 @@ class UpdateManager:
         return data if isinstance(data, dict) else None
 
     def status(self) -> dict:
-        """Status of the latest request only: idle when none, `requested` until the updater answers."""
+        """Status of the latest request only: idle when none, `requested` until the updater answers.
+
+        Contract with the updater: it NEVER deletes request.json (the next request replaces it),
+        so this app can always tell which request a status.json belongs to, even after a restart.
+        """
         request = self._read_json("request.json")
         if not request or not request.get("request_id"):
             return {"state": "idle"}

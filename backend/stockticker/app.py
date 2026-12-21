@@ -112,6 +112,7 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     poller = Poller(source, lambda: store.current, cache, bus, alerts.on_quote, clock=deps.clock)
 
     updates = UpdateManager(config, update_client, run=deps.run, bus=bus)
+    install_lock = asyncio.Lock()
     calibrator = Calibrator(config.calibrate_script, deps.run_bg, bus)
 
     @contextlib.asynccontextmanager
@@ -213,18 +214,21 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
 
     @app.post("/api/update/install", status_code=202, response_model=None)
     async def update_install(body: VersionBody) -> Response | dict:
-        if updates.is_busy():
-            return JSONResponse({"error": ERR_BUSY}, status_code=409)
-        # Only what GitHub offers right now and is newer: never a version the client made up.
-        check = await updates.check()
-        if not check.get("available") or check.get("latest") != body.version:
-            return JSONResponse({"error": ERR_NOT_AVAILABLE}, status_code=409)
-        try:
-            await asyncio.to_thread(updates.request_install, body.version)  # systemctl can take seconds
-        except InstallError as e:
-            return JSONResponse({"error": str(e)}, status_code=500)
-        updates.start_polling()
-        return updates.status()
+        # One install at a time, guard to request: a second POST waits here and then finds the
+        # first request pending (409) instead of overwriting request.json while the check awaits.
+        async with install_lock:
+            if updates.is_busy():
+                return JSONResponse({"error": ERR_BUSY}, status_code=409)
+            # Only what GitHub offers right now and is newer: never a version the client made up.
+            check = await updates.check()
+            if not check.get("available") or check.get("latest") != body.version:
+                return JSONResponse({"error": ERR_NOT_AVAILABLE}, status_code=409)
+            try:
+                await asyncio.to_thread(updates.request_install, body.version)  # systemctl can take seconds
+            except InstallError as e:
+                return JSONResponse({"error": str(e)}, status_code=500)
+            updates.start_polling()
+            return updates.status()
 
     @app.get("/api/update/status")
     async def update_status() -> dict:
