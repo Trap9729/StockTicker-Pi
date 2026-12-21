@@ -24,7 +24,7 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["stockticker", "stockticker.quotes"]
+packages = ["stockticker", "stockticker.quotes", "stockticker.tools"]
 
 [tool.pytest.ini_options]
 filterwarnings = [
