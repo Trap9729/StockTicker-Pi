@@ -81,7 +81,7 @@ export const ELEMENTS = {
   name: {
     label: t("el.name"),
     options: [
-      { key: "show", kind: "select", label: "opt.show", choices: ["name", "ticker", "both"].map((v) => ({ value: v, label: `opt.show.${v}` })) },
+      { key: "show", kind: "select", label: "opt.show", default: "name", choices: ["name", "ticker", "both"].map((v) => ({ value: v, label: `opt.show.${v}` })) },
     ],
     render(quote, el, ctx) {
       const opts = el.options ?? {};
@@ -96,7 +96,7 @@ export const ELEMENTS = {
 
   price: {
     label: t("el.price"),
-    options: [{ key: "decimals", kind: "number", label: "opt.decimals", min: 0, max: 4 }],
+    options: [{ key: "decimals", kind: "number", label: "opt.decimals", default: 2, min: 0, max: 4 }],
     render(quote, el) {
       return simple("price", fmtPrice(quote?.price, el.options?.decimals ?? 2));
     },
@@ -105,7 +105,7 @@ export const ELEMENTS = {
   change: {
     label: t("el.change"),
     options: [
-      { key: "show", kind: "select", label: "opt.show", choices: ["pct", "abs", "both"].map((v) => ({ value: v, label: `opt.show.${v}` })) },
+      { key: "show", kind: "select", label: "opt.show", default: "both", choices: ["pct", "abs", "both"].map((v) => ({ value: v, label: `opt.show.${v}` })) },
     ],
     render(quote, el, ctx) {
       const { dir, text } = changeParts(quote, { ...el.options, decimals: decOf(ctx) });
@@ -116,8 +116,8 @@ export const ELEMENTS = {
   chart: {
     label: t("el.chart"),
     options: [
-      { key: "period", kind: "select", label: "opt.period", choices: PERIOD_CHOICES },
-      { key: "show_limits", kind: "bool", label: "opt.show_limits" },
+      { key: "period", kind: "select", label: "opt.period", default: "1d", choices: PERIOD_CHOICES },
+      { key: "show_limits", kind: "bool", label: "opt.show_limits", default: true },
     ],
     render(quote, el, ctx) {
       const box = h("div", "el el-chart");

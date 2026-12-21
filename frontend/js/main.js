@@ -1,9 +1,13 @@
 import { mergeAlerts, showAlerts } from "./alerts.js";
 import { getState, openEvents, reportUiHealthy } from "./api.js";
 import { t } from "./i18n.js";
+import { initKeyboard } from "./keyboard.js";
+import { isKioskHost } from "./keyboard-logic.js";
 import { helloAction } from "./sync.js";
 import { showToast } from "./toast.js";
 import { renderBoard } from "./views/board.js";
+import { renderSettings } from "./views/settings/index.js";
+import { parseRoute } from "./views/settings/route.js";
 import { renderStatusbar } from "./views/statusbar.js";
 
 const root = document.getElementById("app");
@@ -18,6 +22,7 @@ document.addEventListener("touchstart", () => {}, { passive: true });
 let state = null;
 let board = null;
 let statusbar = null;
+let settingsView = null; // while a settings route is open the board is torn down (no timers, no charts)
 let drawTimer = null;
 let seenHello = false;
 
@@ -95,8 +100,46 @@ function onEvent(ev) {
 }
 
 function goto(hash) {
-  // Settings screens arrive in a later task; the route is already stable.
   location.hash = hash;
+}
+
+function mountBoard() {
+  root.replaceChildren();
+  statusbar = renderStatusbar(root, state, {
+    onWifi: () => goto("#/settings/wifi"),
+    onSettings: () => goto("#/settings"),
+  });
+  board = renderBoard(root, state);
+  showAlerts(state); // alerts already active at page load
+}
+
+function unmountBoard() {
+  board?.destroy();
+  statusbar?.destroy();
+  board = null;
+  statusbar = null;
+}
+
+// Hash router: board at #/, settings screens under #/settings. Entering settings destroys the
+// board (its page timer and uPlot charts); leaving rebuilds it from the live state.
+function applyRoute() {
+  if (!state) return;
+  const route = parseRoute(location.hash);
+  if (route.name === "board") {
+    if (!settingsView) {
+      if (!board) mountBoard();
+      return;
+    }
+    settingsView.destroy();
+    settingsView = null;
+    mountBoard();
+    return;
+  }
+  if (!settingsView) {
+    unmountBoard();
+    settingsView = renderSettings(root, state);
+  }
+  settingsView.show(route);
 }
 
 async function boot() {
@@ -108,13 +151,8 @@ async function boot() {
     setTimeout(boot, 2000);
     return;
   }
-  root.replaceChildren();
-  statusbar = renderStatusbar(root, state, {
-    onWifi: () => goto("#/settings/wifi"),
-    onSettings: () => goto("#/settings"),
-  });
-  board = renderBoard(root, state);
-  showAlerts(state); // alerts already active at page load
+  applyRoute();
+  window.addEventListener("hashchange", applyRoute);
 
   const notice = { backup: "notice.settings.backup", defaults: "notice.settings.defaults" }[state.settings_source];
   if (notice) showToast(t(notice), 8000);
@@ -124,4 +162,6 @@ async function boot() {
   requestAnimationFrame(() => requestAnimationFrame(() => reportUiHealthy(state.version)));
 }
 
+// The kiosk draws its own keyboard; phones on the hotspot use theirs.
+if (isKioskHost(location.hostname, location.search)) initKeyboard();
 boot();
