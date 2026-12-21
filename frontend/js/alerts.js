@@ -22,7 +22,14 @@ export function mergeAlerts(existing, incoming) {
   return [...(existing ?? []).filter((a) => !ids.has(a.id)), ...incoming];
 }
 
+// What the banner shows, as a string: the DOM is rebuilt only when this changes, so a redraw
+// triggered by a quote event never replaces the button under a finger.
+export function bannerKey({ alerts, summary } = {}) {
+  return `${summary || 0}#${(alerts ?? []).map((a) => `${a.id}:${a.direction}:${a.level}`).join("|")}`;
+}
+
 let layer = null;
+let shownKey = null;
 
 // showAlerts(state, root): redraws the banner stack from state.alerts (newest on top) and
 // state.summary (number of alerts released in the morning summary, or null). Tapping an alert
@@ -34,6 +41,9 @@ export function showAlerts(state, root = document.getElementById("app")) {
     layer.setAttribute("role", "alert");
   }
   if (layer.parentNode !== root) root.append(layer);
+  const key = bannerKey(state);
+  if (key === shownKey) return;
+  shownKey = key;
 
   const lines = [];
   if (state.summary) {

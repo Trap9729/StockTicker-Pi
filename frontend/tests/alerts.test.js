@@ -1,6 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bannerText, mergeAlerts, summaryText } from "../js/alerts.js";
+import { bannerKey, bannerText, mergeAlerts, summaryText } from "../js/alerts.js";
+
+test("bannerKey is stable for the same alerts and changes with ids, order or summary", () => {
+  const a = { id: "a", level: 1 };
+  const b = { id: "b", level: 2 };
+  assert.equal(bannerKey({ alerts: [a, b], summary: null }), bannerKey({ alerts: [{ ...a }, { ...b }], summary: null }));
+  assert.notEqual(bannerKey({ alerts: [a, b] }), bannerKey({ alerts: [b, a] }));
+  assert.notEqual(bannerKey({ alerts: [a] }), bannerKey({ alerts: [a, b] }));
+  assert.notEqual(bannerKey({ alerts: [a], summary: 2 }), bannerKey({ alerts: [a], summary: null }));
+  assert.notEqual(bannerKey({ alerts: [a], summary: 2 }), bannerKey({ alerts: [a], summary: 3 }));
+  assert.equal(bannerKey({}), bannerKey({ alerts: [], summary: null }));
+});
 
 const NBSP = "\u00a0";
 
