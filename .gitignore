@@ -5,3 +5,4 @@ backend/.venv/
 dev_data/
 node_modules/
 .pytest_cache/
+.claude-flow/

@@ -28,3 +28,12 @@ def test_atomic_write_json_is_utf8_unescaped(tmp_path):
     p = tmp_path / "s.json"
     atomic_write_json(p, {"namn": "Åska"})
     assert "Åska" in p.read_text("utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory fsync is POSIX-only")
+def test_atomic_write_fsyncs_file_and_directory(tmp_path, monkeypatch):
+    calls = []
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (calls.append(fd), real(fd))[1])
+    atomic_write_json(tmp_path / "s.json", {"a": 1})
+    assert len(calls) == 2  # file, then parent directory
