@@ -175,26 +175,31 @@ def test_read_manifest_rejects_bad_content(tmp_path, version_text, release_json)
 
 # --- build ------------------------------------------------------------------------------------
 
-def test_build_venv_runs_hash_locked_install(tmp_path):
+def test_build_venv_installs_only_hash_locked_deps_then_smoke_checks(tmp_path):
     calls = []
     d = tmp_path / "0.3.0"
 
-    def run(args):
-        calls.append(args)
+    def run(args, cwd=None):
+        calls.append((args, cwd))
         return 0, "", ""
 
     release.build_venv(d, run, tmp_path / "cache")
-    pip = str(d / "venv" / "bin" / "pip")
+    venv = d / "venv" / "bin"
     assert calls == [
-        ["python3", "-m", "venv", str(d / "venv")],
-        [pip, "install", "--require-hashes", "-r", str(d / "requirements.lock"), "--cache-dir", str(tmp_path / "cache")],
-        [pip, "install", "--no-deps", "-e", str(d / "backend")],
+        (["python3", "-m", "venv", str(d / "venv")], None),
+        ([str(venv / "pip"), "install", "--require-hashes", "-r", str(d / "requirements.lock"),
+          "--cache-dir", str(tmp_path / "cache")], None),
+        # The backend package is NOT pip-installed (no unpinned setuptools build step): systemd
+        # runs uvicorn --app-dir <release>/backend, so the smoke check imports from there too.
+        ([str(venv / "python"), "-c", "import stockticker.main"], str(d / "backend")),
     ]
 
 
-def test_build_venv_failure_raises(tmp_path):
-    def run(args):
-        return (1, "", "no space") if "--require-hashes" in args else (0, "", "")
+@pytest.mark.parametrize("failing", ["--require-hashes", "import stockticker.main", "venv"])
+def test_build_venv_failure_raises(tmp_path, failing):
+    def run(args, cwd=None):
+        return (1, "", "boom") if failing in args or (failing == "venv" and args[:3] == ["python3", "-m", "venv"]) \
+            else (0, "", "")
 
     with pytest.raises(BuildError):
         release.build_venv(tmp_path / "d", run, tmp_path / "cache")

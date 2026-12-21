@@ -64,7 +64,7 @@ MSG_ABORTED = "Uppdateringen avbröts"
 
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
-RunFn = Callable[[list[str]], tuple[int, str, str]]
+RunFn = Callable[..., tuple[int, str, str]]  # run(args: list[str], cwd: str | None = None)
 
 
 class Terminated(Exception):
@@ -564,9 +564,9 @@ def _http_get(url: str) -> bytes:
     return data
 
 
-def _run(args: list[str]) -> tuple[int, str, str]:
+def _run(args: list[str], cwd: str | None = None) -> tuple[int, str, str]:
     try:
-        p = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT_S)
+        p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return 124, "", "timeout"
     except FileNotFoundError as e:

@@ -271,6 +271,35 @@ def test_build_failure_cleans_up_and_keeps_current(env):
     assert env.restarts() == 0
 
 
+def test_smoke_check_failure_cleans_up_and_never_switches(env, states):
+    _device(env)
+    env.publish("0.3.0")
+    env.request("0.3.0", "r1")
+    env.fail_cmd = "import stockticker.main"
+    assert main.install(env.cfg, env.deps()) == 1
+    assert env.status() == {"state": "failed", "version": "0.3.0", "message": "Installationen misslyckades",
+                            "request_id": "r1"}
+    assert env.release_names() == ["0.1.0", "0.2.0"]
+    assert env.layout.active_version() == "0.2.0"
+    assert env.restarts() == 0
+    assert "switching" not in [s[0] for s in states]
+    assert env.layout.read_pending() is None
+
+
+def test_build_never_pip_installs_the_backend_package(env):
+    _device(env)
+    env.publish("0.3.0")
+    env.request("0.3.0", "r1")
+    env.healthy = {"0.3.0"}
+    main.install(env.cfg, env.deps())
+    rel = env.cfg.app_root / "releases" / "0.3.0"
+    pip_calls = [c for c in env.calls if c[0].endswith("pip")]
+    assert len(pip_calls) == 1 and "--require-hashes" in pip_calls[0]
+    assert not any("--no-deps" in c or "-e" in c for c in env.calls)
+    smoke = [(a, cwd) for a, cwd in env.cwds if a[1:] == ["-c", "import stockticker.main"]]
+    assert smoke == [([str(rel / "venv" / "bin" / "python"), "-c", "import stockticker.main"], str(rel / "backend"))]
+
+
 def test_unexpected_error_before_switch_is_reported(env, monkeypatch):
     _device(env)
     env.publish("0.3.0")
@@ -507,6 +536,14 @@ def test_install_local_upgrade_and_same_version(env, tmp_path):
 def test_install_local_build_failure_keeps_current(env, tmp_path):
     main.install_local(env.cfg, env.deps(), _checkout(tmp_path, "0.1.0"))
     env.fail_cmd = "--require-hashes"
+    assert main.install_local(env.cfg, env.deps(), _checkout(tmp_path, "0.2.0")) == 1
+    assert env.layout.active_version() == "0.1.0"
+    assert env.release_names() == ["0.1.0"]
+
+
+def test_install_local_smoke_check_failure_keeps_current(env, tmp_path):
+    main.install_local(env.cfg, env.deps(), _checkout(tmp_path, "0.1.0"))
+    env.fail_cmd = "import stockticker.main"
     assert main.install_local(env.cfg, env.deps(), _checkout(tmp_path, "0.2.0")) == 1
     assert env.layout.active_version() == "0.1.0"
     assert env.release_names() == ["0.1.0"]

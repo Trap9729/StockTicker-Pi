@@ -23,7 +23,7 @@ EXPECTED_TOP = frozenset({"VERSION", "release.json", "requirements.lock", "backe
 TOP_FILES = frozenset({"VERSION", "release.json", "requirements.lock"})
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.-]{1,100}")
 
-RunFn = Callable[[list[str]], tuple[int, str, str]]
+RunFn = Callable[..., tuple[int, str, str]]  # run(args: list[str], cwd: str | None = None)
 
 
 class PackageError(ValueError):
@@ -174,23 +174,35 @@ def peek_manifest(tar: bytes) -> dict:
 
 # --- build ------------------------------------------------------------------------------------
 
+SMOKE_CHECK = "import stockticker.main"
+
+
 def build_venv(directory: Path, run: RunFn, pip_cache: Path) -> None:
-    """Create directory/venv and install the hash-locked deps plus the app into it.
+    """Create directory/venv with ONLY the hash-locked dependencies, then smoke-check the app.
 
     Runs in the release's FINAL path (releases/<v>): venv scripts hard-code absolute paths.
-    The app is installed editable (-e) on purpose: stockticker/config.py finds VERSION and
-    frontend/ relative to its own source file (parents[2] == releases/<v>); a regular install
-    into site-packages would make the app look for them inside the venv and fail to start.
+
+    Contract with the app unit (Task 15): the backend package itself is never pip-installed
+    (installing it, even editable, would make pip fetch setuptools from PyPI without a hash pin).
+    systemd starts the app from the release's source tree:
+
+        /data/app/current/venv/bin/uvicorn --app-dir /data/app/current/backend \\
+            stockticker.main:app --factory ...
+
+    so stockticker/config.py's Path(__file__).parents[2] is the release directory and finds
+    VERSION and frontend/ there. The smoke check imports the app the same way (cwd = backend/),
+    which also proves every locked dependency imports on this device. Any failure raises
+    BuildError; the caller deletes the release and never writes venv/.complete.
     """
     d = Path(directory)
     venv = d / "venv"
-    pip = str(venv / "bin" / "pip")
-    steps = [
-        ["python3", "-m", "venv", str(venv)],
-        [pip, "install", "--require-hashes", "-r", str(d / "requirements.lock"), "--cache-dir", str(pip_cache)],
-        [pip, "install", "--no-deps", "-e", str(d / "backend")],
+    steps: list[tuple[list[str], str | None]] = [
+        (["python3", "-m", "venv", str(venv)], None),
+        ([str(venv / "bin" / "pip"), "install", "--require-hashes", "-r", str(d / "requirements.lock"),
+          "--cache-dir", str(pip_cache)], None),
+        ([str(venv / "bin" / "python"), "-c", SMOKE_CHECK], str(d / "backend")),
     ]
-    for args in steps:
-        rc, _out, err = run(args)
+    for args, cwd in steps:
+        rc, _out, err = run(args, cwd=cwd)
         if rc != 0:
             raise BuildError(f"{' '.join(args[:3])} failed ({rc}): {err.strip()[-2000:]}")

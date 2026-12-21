@@ -130,6 +130,7 @@ class Env:
     sign: object
     clock: FakeClock = field(default_factory=FakeClock)
     calls: list = field(default_factory=list)
+    cwds: list = field(default_factory=list)  # (args, cwd) for every run()
     files: dict = field(default_factory=dict)
     http_errors: dict = field(default_factory=dict)
     fail_cmd: str | None = None  # substring of an arg that makes run() return 1
@@ -158,8 +159,9 @@ class Env:
             raise OSError(f"404 {url}")
         return self.files[url]
 
-    def run(self, args: list[str]):
+    def run(self, args: list[str], cwd: str | None = None):
         self.calls.append(list(args))
+        self.cwds.append((list(args), cwd))
         if self.on_run:
             self.on_run(list(args))
         if self.fail_cmd and any(self.fail_cmd in a for a in args):
