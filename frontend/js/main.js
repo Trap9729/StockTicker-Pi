@@ -1,3 +1,4 @@
+import { mergeAlerts, showAlerts } from "./alerts.js";
 import { getState, openEvents, reportUiHealthy } from "./api.js";
 import { t } from "./i18n.js";
 import { helloAction } from "./sync.js";
@@ -27,6 +28,7 @@ function scheduleDraw() {
     drawTimer = null;
     board?.update();
     statusbar?.update();
+    showAlerts(state);
   }, 120);
 }
 
@@ -77,13 +79,14 @@ function onEvent(ev) {
       state.settings = ev.settings;
       break;
     case "alert":
-      state.alerts = [...state.alerts, ev.alert];
+      state.alerts = mergeAlerts(state.alerts, [ev.alert]);
       break;
     case "alerts":
       state.alerts = ev.active;
       break;
     case "alert_summary":
-      state.alerts = [...state.alerts, ...ev.alerts];
+      state.alerts = mergeAlerts(state.alerts, ev.alerts);
+      state.summary = ev.alerts.length || null; // own banner line, dismissed independently
       break;
     default:
       return;
@@ -111,6 +114,7 @@ async function boot() {
     onSettings: () => goto("#/settings"),
   });
   board = renderBoard(root, state);
+  showAlerts(state); // alerts already active at page load
 
   const notice = { backup: "notice.settings.backup", defaults: "notice.settings.defaults" }[state.settings_source];
   if (notice) showToast(t(notice), 8000);

@@ -95,5 +95,77 @@
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); }
 .dot.on { background: var(--text); }
 
+/* Grid mode: --cols/--rows/--th are set by views/grid.js; text scales with the tile height. */
+.grid {
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 1), 1fr);
+  grid-template-rows: repeat(var(--rows, 1), 1fr);
+  gap: 4px;
+  padding: 4px;
+}
+.tile {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: clamp(16px, calc(var(--th) * 0.12), 30px);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  transition: opacity 0.3s, background-color 0.3s;
+}
+.tile.up { background: #14532d; }
+.tile.down { background: #7f1d1d; }
+.tile.none, .tile.flat { background: var(--surface-2); }
+.tile.stale { opacity: 0.5; }
+.t-name { max-width: 100%; padding: 0 10px; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t-price { font-size: 2em; font-weight: 700; line-height: 1.1; white-space: nowrap; }
+.t-pct { font-weight: 600; color: var(--text-2); }
+.tile.up .t-pct, .tile.down .t-pct { color: var(--text); }
+
+/* Alert banner: stacked under the status bar, each line is a tap target (48 px or more). */
+.alert-layer {
+  position: fixed;
+  top: 56px;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  pointer-events: none;
+}
+.alert-layer:empty { display: none; }
+.banner {
+  pointer-events: auto;
+  min-height: 64px;
+  padding: 10px 20px;
+  border-radius: 12px;
+  background: var(--warn);
+  color: #1a1100;
+  font-size: 1.7rem;
+  font-weight: 700;
+  text-align: left;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6);
+}
+.banner.summary { background: var(--surface-3); color: var(--text); border: 1px solid var(--line-strong); }
+.banner:active { filter: brightness(0.85); }
+
+/* A row or tile with an active alert pulses gently until the banner is tapped. */
+@keyframes alert-blink {
+  0%, 100% { box-shadow: inset 0 0 0 4px transparent; }
+  50% { box-shadow: inset 0 0 0 4px var(--warn); }
+}
+.row.alerting, .tile.alerting { animation: alert-blink 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .row.alerting, .tile.alerting { animation: none; box-shadow: inset 0 0 0 4px var(--warn); }
+}
+
 /* uPlot: let the canvas fill our box and stay quiet. */
 .el-chart .uplot { width: 100%; }

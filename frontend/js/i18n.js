@@ -10,6 +10,10 @@ export const sv = {
   "board.loading": "Hämtar kurser…",
   "board.page": "Sida {n} av {total}",
 
+  "alert.above": "över",
+  "alert.below": "under",
+  "alert.summary": "{n} larm under natten", // "larm" has no plural form
+
   "status.unsynced": "Tiden ej synkad",
   "status.refreshed": "⟳ {ago}",
   "status.never": "⟳ –",

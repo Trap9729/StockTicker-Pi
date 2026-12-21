@@ -13,6 +13,7 @@ import { ELEMENTS, isStale } from "../elements.js";
 import { attachSwipe } from "../gestures.js";
 import { t } from "../i18n.js";
 import { pages, rowHeight } from "../layout.js";
+import { renderGrid } from "./grid.js";
 
 const STALE_UPDATED = { type: "updated", enabled: true, options: {} };
 const DEBOUNCE_MS = 120;
@@ -31,6 +32,8 @@ export function renderBoard(root, state, { screenH = 800, statusH = 56 } = {}) {
   const requested = new Set(); // "SYMBOL|period" series we already asked for
   const rows = new Map(); // stock.id -> { node, charts: Map }
   let emptyNode = null;
+  let grid = null; // price-only grid instance while settings.display.mode === "grid"
+  let alerting = new Set(); // stock ids with an active alert: their row blinks
 
   function destroyRow(entry) {
     for (const c of entry.charts.values()) c.handle.destroy();
@@ -50,7 +53,7 @@ export function renderBoard(root, state, { screenH = 800, statusH = 56 } = {}) {
     const { node, charts } = entry;
     const quote = state.quotes?.[stock.symbol];
     const stale = isStale(quote, ctxBase.intervalS, ctxBase.now);
-    node.className = stale ? "row stale" : "row";
+    node.className = `row${stale ? " stale" : ""}${alerting.has(stock.id) ? " alerting" : ""}`;
     node.style.setProperty("--rh", `${rh}px`);
 
     let elements = (stock.elements ?? settings.template).filter((e) => e.enabled);
@@ -114,6 +117,29 @@ export function renderBoard(root, state, { screenH = 800, statusH = 56 } = {}) {
   function draw() {
     const settings = state.settings;
     const stocks = settings.stocks ?? [];
+    alerting = new Set((state.alerts ?? []).map((a) => a.stock_id));
+    const wantGrid = settings.display.mode === "grid" && stocks.length > 0;
+    if (!wantGrid && grid) {
+      grid.destroy();
+      grid = null;
+    }
+    if (wantGrid) {
+      // Leaving rows mode: drop the row nodes and charts, the grid takes the board.
+      if (!grid) {
+        for (const entry of rows.values()) destroyRow(entry);
+        rows.clear();
+        dots?.remove();
+        dots = null;
+        emptyNode?.remove();
+        emptyNode = null;
+        grid = renderGrid(board, state, { screenH, statusH });
+      }
+      pageCount = 1;
+      page = 0;
+      setTimer(0);
+      grid.update();
+      return;
+    }
     if (stocks.length === 0) {
       for (const entry of rows.values()) destroyRow(entry);
       rows.clear();
@@ -198,6 +224,7 @@ export function renderBoard(root, state, { screenH = 800, statusH = 56 } = {}) {
       clearInterval(timer);
       clearInterval(reevaluate);
       clearTimeout(debounce);
+      grid?.destroy();
       for (const entry of rows.values()) destroyRow(entry);
       rows.clear();
       board.remove();
