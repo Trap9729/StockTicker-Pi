@@ -175,11 +175,21 @@ async def test_crypto_counts_as_open_on_weekend(tmp_path):
     assert await r.poller.tick() == 60
 
 
+async def test_1d_series_published_for_each_fetched_symbol(tmp_path):
+    r = Rig(tmp_path, [stock("NOPE"), stock("TEL2-B.ST"), stock("TELIA.ST")])
+    await r.poller.tick()
+    got = {(e["series"]["symbol"], e["series"]["period"]) for e in r.events("series")}
+    assert got == {("TEL2-B.ST", "1d"), ("TELIA.ST", "1d")}  # none for the failing symbol
+
+
 async def test_long_series_only_for_used_periods(tmp_path):
     r = Rig(tmp_path, [stock("TEL2-B.ST", chart("1y")), stock("TELIA.ST", chart("1d"))])
     await r.poller.tick()
     assert r.source.series_calls == [("TEL2-B.ST", "1y")]
-    (ev,) = r.events("series")
+    evs = r.events("series")
+    long_evs = [e for e in evs if e["series"]["period"] != "1d"]
+    assert len(long_evs) == 1
+    ev = long_evs[0]
     assert ev["series"]["symbol"] == "TEL2-B.ST" and ev["series"]["period"] == "1y"
     assert ("TEL2-B.ST", "1y") in r.cache.series
 

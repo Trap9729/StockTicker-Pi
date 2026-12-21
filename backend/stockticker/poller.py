@@ -129,6 +129,8 @@ class Poller:
                 continue
             self.cache.put_quote(quote)
             self.cache.put_series(day_series)
+            # The default chart (1d) must update live; the frontend only gets data via SSE.
+            self.bus.publish({"type": "series", "series": day_series.to_json()})
             fresh[stock.symbol] = quote
             self.symbol_errors.pop(stock.symbol, None)
             try:
