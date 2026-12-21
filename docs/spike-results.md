@@ -1,0 +1,33 @@
+# Spike results
+
+Hardware and network experiments that later tasks build on. Steps 3–6 (portal window, NM profiles, display power, symlink switch) run on the Pi with a separate SD card and are still pending.
+
+## Yahoo
+
+Captured from the owner's PC on 2026-12-21 at 19:32 CET (US regular session open, Stockholm closed). To be re-checked from the Pi.
+
+- `GET https://query1.finance.yahoo.com/v8/finance/chart/{symbol}` with a desktop browser User-Agent: HTTP 200, **no cookie or crumb needed**.
+- Invalid symbol (`NOSUCH.ST`): HTTP **404** with body `{"chart":{"result":null,"error":{"code":"Not Found",...}}}`.
+- `GET https://query2.finance.yahoo.com/v1/finance/search?q=telia&quotesCount=8&newsCount=0`: HTTP 200; `quotes[]` with `symbol`, `quoteType`, `shortname`/`longname`, `exchange`.
+- `meta` fields present for TEL2-B.ST, BTC-USD and AAPL: `regularMarketPrice`, `chartPreviousClose`, `previousClose`, `currentTradingPeriod` (`pre`/`regular`/`post` with `start`/`end` epoch seconds), `tradingPeriods`, `instrumentType` (`EQUITY`, `CRYPTOCURRENCY`), `fiftyTwoWeekHigh`/`Low`, `regularMarketDayHigh`/`Low`, `regularMarketVolume`, `longName`, `shortName`, `exchangeName`, `fullExchangeName`, `exchangeTimezoneName`, `currency`, `regularMarketTime`, `hasPrePostMarketData`, plus `fulldayPrice`/`fulldayChange`/`fulldayChangePercent`, `regularMarketChangePercent`.
+- **No delay field** (`exchangeDataDelayedBy` absent) → `delay_min` stays `None` unless such a key appears.
+- BTC-USD `previousClose` is a calendar-day close, not 24 h ago → the 24 h rule in `compute_change` stands.
+- `chart_aapl_post.json` was captured during the US regular session (it contains pre-market candles). The post-session test derives its state synthetically (ledger ruling R8).
+
+Fixtures: `backend/tests/fixtures/chart_tel2.json`, `chart_btc_2d.json`, `chart_aapl_post.json`, `chart_invalid.json`, `search_telia.json`.
+
+## Portal window
+
+Pending (Pi).
+
+## NM profiles on /data
+
+Pending (Pi).
+
+## Display power
+
+Pending (Pi).
+
+## Symlink switch under power loss
+
+Pending (Pi).
