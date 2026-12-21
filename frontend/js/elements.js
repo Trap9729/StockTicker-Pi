@@ -131,7 +131,21 @@ export const ELEMENTS = {
       }
       const up = typeof quote?.change_pct === "number" ? quote.change_pct >= 0 : true;
       const limits = el.options?.show_limits === false ? [] : ctx.limits ?? [];
-      box._chart = mountChart(box, series, { limits, up });
+      // The board keeps one mounted chart per row and period (ctx.charts) and hands it back
+      // here, so a poll round only calls update() instead of rebuilding uPlot on a Pi.
+      const key = `chart|${period}`;
+      const limitsKey = JSON.stringify(limits);
+      const prev = ctx.charts?.get(key);
+      if (prev) {
+        prev.used = true;
+        if (prev.series !== series || prev.limitsKey !== limitsKey || prev.up !== up) {
+          prev.handle.update(series, limits, up);
+          Object.assign(prev, { series, limitsKey, up });
+        }
+        return prev.box;
+      }
+      const handle = mountChart(box, series, { limits, up });
+      ctx.charts?.set(key, { box, handle, series, limitsKey, up, used: true });
       return box;
     },
   },

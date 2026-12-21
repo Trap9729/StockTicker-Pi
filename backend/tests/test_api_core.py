@@ -180,3 +180,29 @@ async def test_corrupt_settings_reports_defaults(config):
     app = create_app(config, deps=Deps(source=FakeSource(seed=1)))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
         assert (await c.get("/api/state")).json()["settings_source"] == "defaults"
+
+
+async def test_put_settings_resets_settings_source_to_file(config):
+    config.settings_path.write_bytes(b"{ garbage")
+    app = create_app(config, deps=Deps(source=FakeSource(seed=1)))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        assert (await c.get("/api/state")).json()["settings_source"] == "defaults"
+        assert (await c.put("/api/settings", json=_settings_body())).status_code == 200
+        assert (await c.get("/api/state")).json()["settings_source"] == "file"
+
+
+async def test_lifespan_runs_poller_and_flushes_on_exit(config, monkeypatch):
+    app = create_app(config, deps=Deps(source=FakeSource(seed=1)))
+    flushes = []
+    real_flush = app.state.cache.flush
+    monkeypatch.setattr(app.state.cache, "flush", lambda: (flushes.append(1), real_flush())[1])
+    async with app.router.lifespan_context(app):
+        for _ in range(5):
+            await asyncio.sleep(0)
+        task = app.state.poller_task
+        assert not task.done()
+        assert app.state.poller._running is True
+        flushes.clear()
+    assert task.done()  # cancelled on shutdown
+    assert app.state.poller._running is False
+    assert flushes  # cache flushed on the way out

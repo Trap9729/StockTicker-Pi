@@ -95,6 +95,7 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         task = asyncio.create_task(poller.run(), name="poller")
+        app.state.poller_task = task
         try:
             yield
         finally:
@@ -129,7 +130,7 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
         return {
             "version": config.version,
             "settings": store.current.model_dump(mode="json"),
-            "settings_source": settings_source,
+            "settings_source": app.state.settings_source,
             "quotes": {sym: q.to_json() for sym, q in cache.quotes.items()},
             "series": [s.to_json() for s in cache.series.values()],
             "source": {**asdict(poller.status), "symbol_errors": dict(poller.symbol_errors)},
@@ -142,6 +143,7 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     async def put_settings(settings: Settings) -> dict:
         before = {s.symbol for s in store.current.stocks}
         store.save(settings)
+        app.state.settings_source = "file"  # a good file is on disk now: stop warning on page loads
         out = settings.model_dump(mode="json")
         bus.publish({"type": "settings", "settings": out})
         if {s.symbol for s in settings.stocks} != before:

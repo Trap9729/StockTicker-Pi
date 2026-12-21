@@ -1,5 +1,6 @@
 import { getState, openEvents, reportUiHealthy } from "./api.js";
 import { t } from "./i18n.js";
+import { helloAction } from "./sync.js";
 import { showToast } from "./toast.js";
 import { renderBoard } from "./views/board.js";
 import { renderStatusbar } from "./views/statusbar.js";
@@ -17,6 +18,7 @@ let state = null;
 let board = null;
 let statusbar = null;
 let drawTimer = null;
+let seenHello = false;
 
 // A burst of events (one quotes + several series + source per poll round) redraws once.
 function scheduleDraw() {
@@ -32,12 +34,29 @@ function upsertSeries(s) {
   state.series = [...state.series.filter((x) => !(x.symbol === s.symbol && x.period === s.period)), s];
 }
 
+// Board and status bar hold the `state` object, so refresh it in place.
+async function resync() {
+  try {
+    Object.assign(state, await getState());
+    scheduleDraw();
+  } catch (err) {
+    console.warn("resync failed", err);
+  }
+}
+
 function onEvent(ev) {
   if (!state) return;
   switch (ev?.type) {
     case "hello":
-      // The backend was updated while the page was open: load the new frontend.
-      if (ev.version !== state.version) location.reload();
+      switch (helloAction({ seenHello, loadedVersion: state.version }, ev)) {
+        case "reload": // backend updated while the page was open: load the new frontend
+          location.reload();
+          return;
+        case "resync": // stream reconnected: refetch what we may have missed
+          resync();
+          return;
+      }
+      seenHello = true;
       return;
     case "quotes":
       Object.assign(state.quotes, ev.quotes);
