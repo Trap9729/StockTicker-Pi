@@ -13,6 +13,8 @@ dependencies = [
     "pydantic==2.14.3",
     "uvicorn==0.54.0",
     "httpx",
+    # zoneinfo has no system tz database on Windows (dev machine); harmless on the Pi.
+    "tzdata==2025.2",
 ]
 
 [project.optional-dependencies]
