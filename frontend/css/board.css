@@ -1,0 +1,99 @@
+/* Status bar (56 px: keep in sync with rowHeight's statusH) and the rows board. */
+
+.statusbar {
+  flex: 0 0 56px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 0 12px 0 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  font-size: 1.15rem;
+}
+.statusbar .clock { font-size: 1.6rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.statusbar .spacer { flex: 1; }
+.statusbar .chips { display: flex; gap: 12px; }
+.chip { padding: 4px 10px; border-radius: 8px; background: var(--surface-2); color: var(--text-2); white-space: nowrap; }
+.chip b { font-weight: 700; letter-spacing: 0.03em; }
+.chip.open b { color: var(--up); }
+.unsynced { color: var(--warn); font-weight: 600; }
+.ago { color: var(--text-2); white-space: nowrap; }
+.ago.err { color: var(--warn); }
+.iconbtn { width: 56px; height: 56px; display: grid; place-items: center; color: var(--text-2); border-radius: 12px; }
+.iconbtn:active { background: var(--surface-3); color: var(--text); }
+.iconbtn .icon { width: 30px; height: 30px; }
+
+.board {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: pan-y; /* horizontal movement stays ours: page swipes */
+}
+
+.empty {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 0 80px;
+  text-align: center;
+  font-size: 1.8rem;
+  color: var(--text-2);
+}
+
+/* A row is --rh tall (set per row from layout.rowHeight). Text scales with it but never
+   gets small: 5 rows -> 25 px base, 8 rows -> 16 px base. */
+.row {
+  height: var(--rh);
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--line);
+  font-size: clamp(16px, calc(var(--rh) * 0.17), 26px);
+  overflow: hidden;
+  transition: opacity 0.3s;
+}
+.row.stale { opacity: 0.5; }
+
+.el { flex: 0 0 auto; min-width: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.el-name { flex: 0 1 12em; min-width: 7em; display: flex; flex-direction: column; justify-content: center; font-weight: 600; }
+.el-name .main {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.15;
+}
+.el-name .sub { color: var(--text-2); font-weight: 400; font-size: 0.8em; }
+
+.el-price { font-size: 1.55em; font-weight: 700; }
+.el-change { font-weight: 600; }
+.el-change.up { color: var(--up); }
+.el-change.down { color: var(--down); }
+.el-change.flat { color: var(--text-2); }
+
+.el-chart { flex: 1 1 0; min-width: 120px; height: 100%; max-height: calc(var(--rh) - 14px); position: relative; overflow: hidden; }
+.el-chart .none { color: var(--text-2); }
+
+.el-stat { display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+.el-stat .lbl { font-size: max(14px, 0.62em); color: var(--text-2); }
+.el-stat .val { font-size: max(16px, 0.9em); }
+
+.el-currency { color: var(--text-2); }
+.el-market_state.open { color: var(--up); }
+.el-market_state.closed { color: var(--text-2); }
+
+.tags { flex: 0 0 auto; display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
+.tag { font-size: 14px; padding: 2px 8px; border-radius: 6px; background: var(--surface-3); color: var(--text-2); white-space: nowrap; }
+.tag.err { color: var(--warn); }
+
+.dots { position: absolute; left: 0; right: 0; bottom: 4px; display: flex; justify-content: center; gap: 8px; pointer-events: none; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); }
+.dot.on { background: var(--text); }
+
+/* uPlot: let the canvas fill our box and stay quiet. */
+.el-chart .uplot { width: 100%; }

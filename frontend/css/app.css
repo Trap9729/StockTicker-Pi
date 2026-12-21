@@ -1,0 +1,63 @@
+/* Theme tokens and kiosk base. Dark, large touch targets, green up / red down. */
+
+:root {
+  --bg: #000;
+  --surface: #0d0f12;
+  --surface-2: #1a1d22;
+  --surface-3: #262a31;
+  --line: #1f2329;
+  --line-strong: #3a4049;
+  --text: #f1f3f5;
+  --text-2: #9aa3ad;
+  --accent: #3b82f6;
+  --accent-ink: #fff;
+  --kbd-bg: #11141a;
+  --up: #22c55e;
+  --down: #ef4444;
+  --warn: #f59e0b;
+  --kb-h: 0px;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: var(--kb-h, 0px);
+  display: flex;
+  flex-direction: column;
+}
+
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translate(-50%, 20px);
+  max-width: 80%;
+  padding: 14px 22px;
+  border-radius: 12px;
+  background: var(--surface-3);
+  border: 1px solid var(--line-strong);
+  font-size: 1.1rem;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s, transform 0.2s;
+  z-index: 30;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
