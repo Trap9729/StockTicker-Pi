@@ -1,1 +1,7 @@
 .superpowers/
+__pycache__/
+*.egg-info/
+backend/.venv/
+dev_data/
+node_modules/
+.pytest_cache/

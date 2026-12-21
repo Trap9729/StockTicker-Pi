@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "StockTicker kiosk frontend (no build step, no dependencies). The type field tells Node that *.js are ES modules for `node --test frontend/tests`.",
+  "scripts": { "test": "node --test tests/" }
+}

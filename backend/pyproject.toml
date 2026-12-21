@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stockticker"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    # Pinned to the versions the test suite runs against (same as PyroTV).
+    "fastapi==0.163.2",
+    "starlette==1.10.0",
+    "pydantic==2.14.3",
+    "uvicorn==0.54.0",
+    "httpx",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+]
+
+[tool.setuptools]
+packages = ["stockticker"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
