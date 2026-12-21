@@ -49,11 +49,12 @@ class AlertEngine:
             events.extend(new_events)
         if updated != current:
             settings = self.store.current
-            self.store.save(
-                settings.model_copy(
-                    update={"stocks": [updated if s.id == current.id else s for s in settings.stocks]}
-                )
+            saved = settings.model_copy(
+                update={"stocks": [updated if s.id == current.id else s for s in settings.stocks]}
             )
+            self.store.save(saved)
+            # Open settings screens hold a snapshot: tell them `armed` changed.
+            self.bus.publish({"type": "settings", "settings": saved.model_dump(mode="json")})
         now = self.clock()
         for ev in events:
             ev = dataclasses.replace(ev, at=now)

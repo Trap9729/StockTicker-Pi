@@ -4,6 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from stockticker.settings import (
+    PriceLimit,
+    preserve_backend_state,
     Display,
     Element,
     NightWindow,
@@ -61,3 +63,24 @@ def test_migrate_rejects_future_version():
     assert migrate({"schema_version": 1}) == {"schema_version": 1}
     with pytest.raises(ValueError):
         migrate({"schema_version": 99})
+
+
+def _with_limits(*limits: PriceLimit, stock_id: str = "s1") -> Settings:
+    return Settings(stocks=[Stock(id=stock_id, symbol="A", name="A", limits=list(limits))])
+
+
+def test_preserve_backend_state_takes_armed_from_current_for_known_ids():
+    current = _with_limits(PriceLimit(id="l1", direction="above", level=1, armed=False))
+    incoming = _with_limits(
+        PriceLimit(id="l1", direction="above", level=1, armed=True),
+        PriceLimit(id="new", direction="below", level=2, armed=True),
+    )
+    out = preserve_backend_state(incoming, current)
+    assert [lim.armed for lim in out.stocks[0].limits] == [False, True]
+    assert incoming.stocks[0].limits[0].armed is True  # input untouched
+
+
+def test_preserve_backend_state_ignores_same_limit_id_on_another_stock():
+    current = _with_limits(PriceLimit(id="l1", direction="above", level=1, armed=False), stock_id="s1")
+    incoming = _with_limits(PriceLimit(id="l1", direction="above", level=1, armed=True), stock_id="s2")
+    assert preserve_backend_state(incoming, current).stocks[0].limits[0].armed is True

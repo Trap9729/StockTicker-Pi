@@ -22,7 +22,7 @@ from .poller import Poller
 from .quotes.fake import FakeSource
 from .quotes.model import QuoteSource, SourceError
 from .quotes.yahoo import YahooSource
-from .settings import Settings
+from .settings import Settings, preserve_backend_state
 from .settings_store import SettingsStore
 
 log = logging.getLogger(__name__)
@@ -142,6 +142,7 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     @app.put("/api/settings")
     async def put_settings(settings: Settings) -> dict:
         before = {s.symbol for s in store.current.stocks}
+        settings = preserve_backend_state(settings, store.current)  # `armed` belongs to the alert engine
         store.save(settings)
         app.state.settings_source = "file"  # a good file is on disk now: stop warning on page loads
         out = settings.model_dump(mode="json")

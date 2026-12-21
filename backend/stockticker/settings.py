@@ -131,6 +131,24 @@ def elements_for(settings: Settings, stock: Stock) -> list[Element]:
     return settings.template if stock.elements is None else stock.elements
 
 
+def preserve_backend_state(incoming: Settings, current: Settings) -> Settings:
+    """The backend owns `limit.armed` (the alert engine flips it); a client PUT carries a snapshot
+    that may predate that. Existing limits (same stock id and limit id) keep the stored value,
+    new limits keep what the client sent. Returns a new Settings; inputs are untouched."""
+    armed = {(s.id, lim.id): lim.armed for s in current.stocks for lim in s.limits}
+    stocks = [
+        s.model_copy(
+            update={
+                "limits": [
+                    lim.model_copy(update={"armed": armed.get((s.id, lim.id), lim.armed)}) for lim in s.limits
+                ]
+            }
+        )
+        for s in incoming.stocks
+    ]
+    return incoming.model_copy(update={"stocks": stocks})
+
+
 CURRENT_SCHEMA_VERSION = 1
 
 

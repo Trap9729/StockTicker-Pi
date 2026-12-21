@@ -206,3 +206,19 @@ async def test_lifespan_runs_poller_and_flushes_on_exit(config, monkeypatch):
     assert task.done()  # cancelled on shutdown
     assert app.state.poller._running is False
     assert flushes  # cache flushed on the way out
+
+
+async def test_put_settings_keeps_backend_owned_armed(api, app):
+    body = _settings_body()
+    body["stocks"][0]["limits"] = [{"id": "l1", "direction": "above", "level": 140.0}]
+    assert (await api.put("/api/settings", json=body)).status_code == 200
+    store = app.state.store
+    stock = store.current.stocks[0]
+    fired = stock.limits[0].model_copy(update={"armed": False})
+    store.save(store.current.model_copy(update={"stocks": [stock.model_copy(update={"limits": [fired]})]}))
+    body["stocks"][0]["limits"][0]["armed"] = True  # stale copy from a settings screen
+    body["stocks"][0]["limits"].append({"id": "l2", "direction": "below", "level": 1.0, "armed": True})
+    r = await api.put("/api/settings", json=body)
+    assert r.status_code == 200
+    assert [lim["armed"] for lim in r.json()["stocks"][0]["limits"]] == [False, True]
+    assert [lim.armed for lim in store.current.stocks[0].limits] == [False, True]

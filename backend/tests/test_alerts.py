@@ -57,8 +57,10 @@ async def test_day_fire_publishes_alert_and_is_active(tmp_path):
     store, engine, q, _ = make(tmp_path, [lim()])
     engine.on_quote(store.current.stocks[0], quote(141.0), fresh=True)
     events = drain(q)
-    assert [e["type"] for e in events] == ["alert"]
-    a = events[0]["alert"]
+    assert [e["type"] for e in events] == ["settings", "alert"]
+    assert events[0]["settings"]["stocks"][0]["limits"][0]["armed"] is False
+    assert events[0]["settings"] == store.current.model_dump(mode="json")
+    a = events[1]["alert"]
     assert a["symbol"] == "AAPL" and a["name"] == "Apple" and a["direction"] == "above"
     assert a["level"] == 140.0 and a["price"] == 141.0 and a["at"] == 1000.0
     assert a["stock_id"] == "s1" and a["id"]
@@ -129,3 +131,9 @@ async def test_removed_stock_ignored(tmp_path):
     store.save(Settings())
     engine.on_quote(snapshot, quote(150.0), fresh=True)
     assert drain(q) == [] and store.current.stocks == []
+
+
+async def test_unchanged_limits_publish_no_settings_event(tmp_path):
+    store, engine, q, _ = make(tmp_path, [lim()])
+    engine.on_quote(store.current.stocks[0], quote(100.0), fresh=True)  # below the level: nothing happens
+    assert drain(q) == []
