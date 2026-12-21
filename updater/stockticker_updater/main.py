@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import release, sign, status
+from .fsutil import read_small_file
 from .layout import AppLayout, LinkOps, exclusive_lock
 from .versions import is_newer, parse_version
 
@@ -125,9 +126,13 @@ def _layout(cfg: Config, deps: Deps) -> AppLayout:
 
 
 def _read_json(path: Path) -> dict | None:
+    """request.json / status.json live in the app-owned /data/update: read them defensively."""
+    raw = read_small_file(Path(path))
+    if raw is None:
+        return None
     try:
-        data = json.loads(Path(path).read_text("utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:  # includes UnicodeDecodeError
         return None
     return data if isinstance(data, dict) else None
 
@@ -148,9 +153,12 @@ def _read_request(update_dir: Path) -> tuple[object, str] | None:
 # --- health -----------------------------------------------------------------------------------
 
 def _read_health(run_dir: Path) -> str | None:
+    raw = read_small_file(run_dir / "healthy")  # app-owned RuntimeDirectory: no symlinks/FIFOs
+    if raw is None:
+        return None
     try:
-        return (run_dir / "healthy").read_text("utf-8").strip()
-    except (OSError, UnicodeDecodeError):
+        return raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
         return None
 
 
@@ -208,17 +216,34 @@ def _build(cfg: Config, deps: Deps, layout: AppLayout, version: str) -> None:
     layout.mark_complete(version)
 
 
+def _record_outcome(layout: AppLayout, state: str, version: str, message: str) -> None:
+    """Make the trial's decision durable in root-owned pending.json before reporting it.
+
+    Order is always: outcome in pending.json → terminal status.json → clear pending.json. A power
+    cut anywhere in between is finished at boot from the recorded outcome (status rewritten
+    identically), never re-decided, and never inferred from the app-writable status.json.
+    """
+    try:
+        pending = layout.read_pending()
+        if pending is not None:
+            pending["outcome"] = {"state": state, "version": version, "message": message}
+            layout.write_pending(pending)
+    except Exception:  # noqa: BLE001 - without it boot falls back to the normal health logic
+        log.exception("could not record the outcome in pending.json")
+
+
 def _finish(cfg: Config, layout: AppLayout, new: str, report: _Reporter) -> int:
+    log.info("version %s is healthy", new)
+    _record_outcome(layout, "done", new, "")
+    report("done", new)
     try:
         layout.clear_pending()
-    except Exception:  # noqa: BLE001 - verify-pending at boot re-checks health and clears it
+    except Exception:  # noqa: BLE001 - boot sees the recorded outcome and finishes
         log.exception("could not clear pending.json")
     try:
         layout.prune(KEEP_RELEASES)
     except Exception:  # noqa: BLE001
         log.exception("prune failed")
-    log.info("version %s is healthy", new)
-    report("done", new)
     return 0
 
 
@@ -232,14 +257,19 @@ def _rollback(cfg: Config, deps: Deps, layout: AppLayout, new: str, previous: st
         report("failed", new, MSG_ROLLBACK_FAILED)
         return 1
     log.warning("rolled back from %s to %s", new, previous)
+    _record_outcome(layout, "rolled_back", previous, message)
+    report("rolled_back", previous, message)
+    _cleanup_after_rollback(layout, new, previous)
+    return 1
+
+
+def _cleanup_after_rollback(layout: AppLayout, new: str, previous: str) -> None:
     try:
         if new != previous:
             layout.remove_release(new)  # atomic rename first, then the slow delete
         layout.clear_pending()
     except Exception:  # noqa: BLE001 - pending kept: boot sees current == previous and finishes
         log.exception("cleanup after rollback failed")
-    report("rolled_back", previous, message)
-    return 1
 
 
 def _activate(cfg: Config, deps: Deps, layout: AppLayout, new: str, previous: str,
@@ -295,6 +325,17 @@ def _settle_pending(cfg: Config, deps: Deps, layout: AppLayout, timeout: float, 
         layout.clear_pending()
         return 1
     active = layout.active_version()
+    outcome = pending.get("outcome")
+    if isinstance(outcome, dict):
+        # The decision was made and recorded before the power cut: finish it, do not redo it.
+        state, version = outcome.get("state"), outcome.get("version")
+        if state == "done" and version == new and active == new:
+            return _finish(cfg, layout, new, report)
+        if state == "rolled_back" and version == previous and active == previous:
+            report("rolled_back", previous, str(outcome.get("message") or MSG_UNHEALTHY))
+            _cleanup_after_rollback(layout, new, previous)
+            return 1
+        log.error("recorded outcome %r does not match current %r: deciding again", outcome, active)
     if active == new:
         # Power cut (or kill) after the switch: the new version gets its health deadline now.
         if _wait_healthy(cfg, deps, new, timeout):
@@ -303,22 +344,18 @@ def _settle_pending(cfg: Config, deps: Deps, layout: AppLayout, timeout: float, 
         return _rollback(cfg, deps, layout, new, previous, report, MSG_UNHEALTHY)
     if active == previous:
         # Power cut before the switch, or after switching back during a rollback.
-        try:
-            if new != previous:
-                layout.remove_release(new)
-            layout.clear_pending()
-        except Exception:  # noqa: BLE001
-            log.exception("cleanup of interrupted update failed")
+        _record_outcome(layout, "rolled_back", previous, MSG_INTERRUPTED)
         report("rolled_back", previous, MSG_INTERRUPTED)
+        _cleanup_after_rollback(layout, new, previous)
         return 1
     log.error("current is %r, neither the new %r nor the previous %r: keeping current", active, new, previous)
+    report("failed", new, MSG_INSTALL)  # same answer if a power cut makes boot repeat this
     try:
         if new != active:
             layout.remove_release(new)
         layout.clear_pending()
     except Exception:  # noqa: BLE001
         log.exception("cleanup of interrupted update failed")
-    report("failed", new, MSG_INSTALL)
     return 1
 
 
@@ -392,6 +429,7 @@ def _install_remote(cfg: Config, deps: Deps, layout: AppLayout, version: str, re
         # Boot verification did not run: settle that trial first so `previous` is right.
         _settle_pending(cfg, deps, layout, cfg.boot_health_timeout, report_status=False)
     layout.cleanup_partials()
+    layout.remove_unverified_newer()
     active = layout.active_version()
     if active is None:
         log.error("no active version: use install-local")
@@ -460,6 +498,7 @@ def verify_pending(cfg: Config, deps: Deps) -> int:
             log.exception("verify-pending failed")
         for step in (lambda: _finalize_stale_status(cfg),
                      lambda: _ensure_current_valid(cfg, deps, layout),
+                     layout.remove_unverified_newer,  # after the repair: never removes the fallback
                      layout.cleanup_partials):
             try:
                 step()

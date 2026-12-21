@@ -126,8 +126,9 @@ def _extract_manually(tf: tarfile.TarFile, members: list[tarfile.TarInfo], dest:
         if src is None:
             raise PackageError(f"cannot read {m.name!r}")
         with src, open(target, "xb") as f:
+            if hasattr(os, "fchmod"):  # via the fd, never by path; like filter="data": no setuid, no o+w
+                os.fchmod(f.fileno(), 0o755 if m.mode & 0o100 else 0o644)
             shutil.copyfileobj(src, f)
-        os.chmod(target, 0o755 if m.mode & 0o100 else 0o644)  # like filter="data": no setuid, no o+w
 
 
 # --- manifest ---------------------------------------------------------------------------------

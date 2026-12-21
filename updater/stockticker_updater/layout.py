@@ -6,7 +6,9 @@
     /data/app/releases/.trash-<v>-*  being deleted; removed by cleanup_partials
     /data/app/current -> releases/<v>   switched in one atomic rename
     /data/app/pending.json           {"new", "previous", "started", "request_id"} while a new
-                                     version is on trial; drives recovery at boot
+                                     version is on trial; drives recovery at boot. Gets an
+                                     "outcome" {"state","version","message"} once decided,
+                                     before status.json is written and pending.json cleared
     /data/app/.lock                  flock: one updater at a time
 
 A release directory without venv/.complete is treated as partial: it is never switched to and
@@ -25,7 +27,7 @@ from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from .fsutil import atomic_write_bytes, atomic_write_json, fsync_dir, sync_all
-from .versions import parse_version
+from .versions import is_newer, parse_version
 
 MARKER = Path("venv") / ".complete"
 
@@ -180,6 +182,22 @@ class AppLayout:
                 _remove_path(entry)
             elif parse_version(name) is not None and name not in keep and not self.is_complete(name):
                 self.remove_release(name)
+
+    def remove_unverified_newer(self) -> None:
+        """Remove releases newer than the running one that pending.json does not name.
+
+        Such a release was built (maybe even marked complete) but never switched to and verified,
+        e.g. a power cut between .complete and pending.json. Left alone, prune() would keep it as
+        "newest" and drop the known-good previous version. Skipped while `current` is dangling:
+        then the releases on disk are the only fallback.
+        """
+        active = self.active_version()
+        if active is None or not self.release_dir(active).is_dir():
+            return
+        keep = self.protected()
+        for v in self.versions():
+            if v not in keep and is_newer(v, active):
+                self.remove_release(v)
 
     def prune(self, keep: int = 2) -> None:
         """Keep the `keep` newest complete releases plus current and anything named in pending.json."""
