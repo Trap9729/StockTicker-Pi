@@ -22,6 +22,8 @@ Pending (Pi).
 
 Antaget (PC) — verifiera på Pi: portalfönstret startas som Chromium --app med --class=stockticker-portal (app_id antas bli "stockticker-portal") och wvkbd-mobintl som tangentbord; sway-regler i deploy-steget matchar detta app_id.
 
+Antaget (PC) — verifiera på Pi: kiosk-Chromium startas med --class=stockticker-kiosk och sway-regeln för kiosken matchar bara det app_id, så att den aldrig träffar portalfönstret. Osäkert: sway ritar kanske inte flytande fönster medan arbetsytan har ett helskärmsfönster (kiosken); kontrollera först att portalfönstret syns alls (deploy/README.md, "Verifiera på Pi").
+
 ## NM profiles on /data
 
 Pending (Pi).
@@ -33,6 +35,8 @@ Antaget (PC) — verifiera på Pi: NetworkManager-profiler sparas i /data/networ
 Pending (Pi).
 
 Antaget (PC) — verifiera på Pi: pekskärmen väcker skärmen via evdev (TouchWaker) även när HDMI-utgången är avstängd; Chromium behöver inte ta emot tryck när skärmen är av.
+
+Antaget (PC) — verifiera på Pi: sway använder $SWAYSOCK (/run/user/<uid>/sway-ipc.sock, satt i ~/.bash_profile innan sway startar) som sökväg till sin IPC-socket, så att appen når den med samma värde i /etc/stockticker.env.
 
 ## Symlink switch under power loss
 

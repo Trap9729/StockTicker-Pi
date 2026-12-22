@@ -1,0 +1,32 @@
+# StockTicker boot check: settles an update that a power cut interrupted.
+#
+# If the last update switched versions but the new one never reported healthy
+# (power cut during the health wait), this keeps the new version if its UI now
+# reports healthy within 90 s, else switches back to the previous one. It also
+# repairs a `current` link that points nowhere. Nothing to do: exits at once.
+#
+# Installed by deploy/install.sh to /etc/systemd/system/ and enabled.
+
+[Unit]
+Description=StockTicker: settle an update interrupted by a power cut
+Requires=data.mount
+# The health report comes from the kiosk browser once the UI has loaded. If this
+# ran before the app and the kiosk session were starting, every power cut after
+# a switch would become a false rollback. getty@tty1 is the autologin that
+# starts sway -> kiosk.sh -> Chromium.
+After=data.mount stockticker.service getty@tty1.service systemd-user-sessions.service
+# Ordering only (no Requires= on the app): it must run especially when the app
+# does not come up, because that is when it has to roll back.
+
+[Service]
+Type=oneshot
+User=root
+Environment=PYTHONPATH=/opt/stockticker-updater
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=LC_ALL=C.UTF-8
+ExecStart=/usr/bin/python3 -m stockticker_updater verify-pending
+# It waits up to 90 s for the UI to report healthy, plus a rollback restart.
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

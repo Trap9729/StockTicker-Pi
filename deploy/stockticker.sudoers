@@ -1,0 +1,6 @@
+# StockTicker: the backend sets the Wi-Fi regulatory country chosen in the
+# settings (`sudo -n /usr/sbin/iw reg set SE`). Exactly that command, with
+# exactly two capital letters, nothing else.
+# Installed by deploy/install.sh to /etc/sudoers.d/stockticker (mode 0440)
+# after `visudo -c` has checked it.
+stockticker ALL=(root) NOPASSWD: /usr/sbin/iw reg set [A-Z][A-Z]

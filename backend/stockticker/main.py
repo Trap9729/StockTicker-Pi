@@ -1,8 +1,10 @@
 """Production entry point: a zero-argument app factory reading the environment.
 
-The systemd unit runs::
+The systemd unit (deploy/stockticker.service) runs::
 
-    uvicorn stockticker.main:app --factory --host 0.0.0.0 --port 80
+    uvicorn --app-dir /data/app/current/backend stockticker.main:app --factory --host 127.0.0.1 --port 8080
+
+The backend package is not pip-installed: --app-dir puts the release's backend/ on sys.path.
 
 `create_app` needs a `Config`, so it cannot be used with `--factory` directly.
 """

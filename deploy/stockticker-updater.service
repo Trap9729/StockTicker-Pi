@@ -1,0 +1,30 @@
+# StockTicker updater: installs the release the app asked for in
+# /data/update/request.json (download, signature check, build, atomic switch,
+# health check, rollback). See updater/stockticker_updater/main.py.
+#
+# Installed by deploy/install.sh to /etc/systemd/system/. Started ONLY by the
+# app (`systemctl start --no-block stockticker-updater.service`, allowed for
+# user stockticker by the polkit rule 50-stockticker.rules); no [Install].
+#
+# The updater itself lives on the read-only root (/opt/stockticker-updater) and
+# runs with the system python3 + apt python3-cryptography, so a broken app
+# release can never break the code that has to roll it back.
+
+[Unit]
+Description=StockTicker updater (installs the release requested by the app)
+Requires=data.mount
+After=data.mount network.target
+# Deliberately NOT PartOf=/BindsTo= stockticker.service: the updater restarts
+# the app itself, and being bound to it would kill the updater mid-install.
+
+[Service]
+Type=oneshot
+User=root
+Environment=PYTHONPATH=/opt/stockticker-updater
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=LC_ALL=C.UTF-8
+ExecStart=/usr/bin/python3 -m stockticker_updater install
+# pip install of a release on a Pi 4 over a slow network can take many minutes.
+TimeoutStartSec=30min
+# SIGTERM is turned into a rollback inside the updater; give it time to finish.
+TimeoutStopSec=90

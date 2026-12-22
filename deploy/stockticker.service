@@ -1,0 +1,64 @@
+# StockTicker backend (FastAPI on 127.0.0.1:8080, loopback only).
+#
+# Installed by deploy/install.sh to /etc/systemd/system/stockticker.service after
+# replacing @STOCKTICKER_UID@ with the numeric uid of user `stockticker`.
+#
+# It is a SYSTEM service running as the same user as the sway kiosk session
+# (autologin on tty1), so the `swaymsg` it runs (screen power, calibration) and
+# the captive-portal Chromium + wvkbd it starts reach that session's sway IPC
+# and Wayland sockets. `loginctl enable-linger stockticker` makes
+# /run/user/@STOCKTICKER_UID@ exist at boot, before the autologin. The env vars
+# that point there (XDG_RUNTIME_DIR, WAYLAND_DISPLAY, SWAYSOCK) come from
+# /etc/stockticker.env.
+#
+# The code lives on /data (/data/app/current -> releases/<version>, switched by
+# the root-owned updater). The backend package is NOT pip-installed into the
+# venv: --app-dir puts the release's backend/ on sys.path, and config.py finds
+# VERSION and frontend/ relative to that (see updater release.build_venv).
+
+[Unit]
+Description=StockTicker backend
+# /data is the writable ext4 partition (fstab UUID=... /data -> data.mount).
+# Without it there is no app to run: do not start on the read-only root.
+Requires=data.mount
+After=data.mount network.target user@@STOCKTICKER_UID@.service
+Wants=user@@STOCKTICKER_UID@.service
+# Never give up restarting: an appliance has nobody to run `systemctl reset-failed`.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=stockticker
+Group=stockticker
+EnvironmentFile=/etc/stockticker.env
+RuntimeDirectory=stockticker
+WorkingDirectory=/data/app/current
+# --host 127.0.0.1: only the kiosk on this device talks to the app (the app also
+# checks the Host header). --timeout-graceful-shutdown: open SSE streams never
+# end by themselves; without a limit uvicorn waits for them forever and the
+# shutdown flush of the quote cache never runs.
+ExecStart=/data/app/current/venv/bin/uvicorn --app-dir /data/app/current/backend stockticker.main:app --factory --host 127.0.0.1 --port 8080 --no-server-header --no-access-log --timeout-graceful-shutdown 3
+# If the app stops (crash, update, restart) while night mode has the screen off,
+# nothing would turn it back on: power every output on. "-": failure is ignored
+# (e.g. sway not running yet).
+ExecStopPost=-/usr/bin/swaymsg output * power on
+Restart=always
+RestartSec=2
+TimeoutStopSec=20
+
+# Conservative hardening that leaves sway IPC, nmcli and sudo working:
+# - /run/user/<uid> (sway IPC + Wayland sockets) is untouched by these.
+# - nmcli talks to NetworkManager over the system D-Bus (polkit rule
+#   50-stockticker.rules); `systemctl start stockticker-updater.service` too.
+# - NO NoNewPrivileges: the app runs `sudo -n /usr/sbin/iw reg set CC`
+#   (deploy/stockticker.sudoers), and sudo is setuid.
+# - ProtectSystem=full makes /usr, /boot and /etc read-only; /data stays
+#   writable (ReadWritePaths is explicit documentation of that).
+ProtectSystem=full
+ReadWritePaths=/data
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target
