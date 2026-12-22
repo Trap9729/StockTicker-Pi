@@ -513,13 +513,14 @@ add_fstab_and_mount() {
     elif (( DRY_RUN )); then
         info "[dry-run] add to /etc/fstab (if no $DATA_MNT entry): $line"
     else
-        cp -p /etc/fstab /etc/fstab.stockticker.bak
+        # Pristine copy, from before this installer changed anything in fstab.
+        cp -p /etc/fstab /etc/fstab.stockticker-data.bak
         printf '%s\n' "$line" >>/etc/fstab
         sync /etc/fstab
-        info "added to /etc/fstab: $line"
+        info "added to /etc/fstab: $line (old file: /etc/fstab.stockticker-data.bak)"
     fi
     if [[ -L "$DATA_MNT" || ! -e "$DATA_MNT" ]]; then
-        data_dir "$DATA_MNT" 0755 root root      # the mount point (dies on a symlink)
+        root_dir "$DATA_MNT" 0755 root      # the mount point (dies on a symlink)
     fi
     run systemctl daemon-reload
     if (( DRY_RUN )); then
@@ -534,40 +535,68 @@ add_fstab_and_mount() {
     fi
 }
 
-# data_dir PATH MODE OWNER GROUP: create or fix one directory on /data as root.
-# /data is writable by the app's group, so the app user could have put a symlink
-# where a directory is expected: refuse it instead of following it (install -d
-# would chown/chmod the link's target).
-data_dir() {
-    local path="$1" mode="$2" owner="$3" group="$4"
+# root_dir PATH MODE GROUP: create or fix one ROOT-owned directory on /data.
+# /data is writable by the app's group, so the app user could have put a
+# symlink or its own directory where root's directory is expected: refuse
+# both instead of following or adopting them. A missing directory is made
+# with mkdir (fails instead of following a symlink created in the meantime);
+# once it is root's, the sticky bit on /data stops the app user from
+# replacing it, so the chown/chmod after it hit the directory just checked.
+root_dir() {
+    local path="$1" mode="$2" group="$3" uid
     if [[ -L "$path" ]]; then
         die "$path is a symlink: refusing to touch it as root. Check what it points to, remove it, re-run."
     fi
-    if [[ -e "$path" && ! -d "$path" ]]; then
-        die "$path exists but is not a directory: refusing to touch it. Check it, remove it, re-run."
+    if [[ -e "$path" ]]; then
+        [[ -d "$path" ]] || die "$path exists but is not a directory: refusing to touch it. Check it, remove it, re-run."
+        uid="$(stat -c %u "$path")"
+        [[ "$uid" == 0 ]] || die "$path is not owned by root (uid $uid): refusing to take it over.
+       Check what is in it, remove it (or move it away), re-run."
+    else
+        run mkdir -m "$mode" "$path" || die "cannot create $path (did something else just create it?). Re-run."
     fi
-    run install -d -m "$mode" -o "$owner" -g "$group" "$path"
+    run chown -h "root:$group" "$path"
+    run chmod "$mode" "$path"
+}
+
+# app_dir PATH: a directory the APP USER owns. Root never creates, chowns or
+# chmods it (that would race with the app user, who can write in /data): the
+# app user makes it itself. One that exists must already be the app user's.
+app_dir() {
+    local path="$1" owner
+    if [[ -L "$path" ]]; then
+        die "$path is a symlink: refusing to use it. Check what it points to, remove it, re-run."
+    fi
+    if [[ -e "$path" ]]; then
+        [[ -d "$path" ]] || die "$path exists but is not a directory. Check it, remove it, re-run."
+        owner="$(stat -c %U "$path")"
+        [[ "$owner" == "$APP_USER" ]] || die "$path is not owned by $APP_USER (owner: $owner).
+       The installer does not take it over as root. Check what is in it, then remove it
+       (or move it away) and re-run; the app user then creates it fresh."
+        return 0
+    fi
+    run runuser -u "$APP_USER" -- mkdir -p -m 0755 "$path" || die "$APP_USER could not create $path"
 }
 
 # Ownership on /data (see deploy/README.md, "How it fits together"):
 #   /data                      root:stockticker 1775 (see below)
 #   /data/app                  root (releases, current, pending.json, .lock: the updater's)
-#   /data/update, /data/cache  stockticker (request.json / quote cache)
+#   /data/update, /data/cache  stockticker, made by stockticker (request.json / quote cache)
 #   /data/network/...          root 0700 (Wi-Fi secrets, setup_networkmanager)
 #   settings.json(.bak), touch-calibration*.conf: created by the app user itself
-# Root only ever creates or fixes these directories (through data_dir); it never
-# creates, chowns, chmods or writes any other path directly in /data.
+# Root only ever creates or fixes its own directories (through root_dir); it
+# never creates, chowns, chmods or writes any other path directly in /data.
 setup_data_dirs() {
     log "Data directories in $DATA_MNT"
     # The app replaces settings.json atomically (temp file + rename in /data),
     # so its group may create files in /data. The sticky bit means it can only
     # rename or delete its OWN files there, never root's app/ (the code the root
     # updater runs) or network/ (Wi-Fi secrets).
-    data_dir "$DATA_MNT" 1775 root "$APP_USER"
-    data_dir "$DATA_MNT/app" 0755 root root
-    data_dir "$DATA_MNT/app/releases" 0755 root root
-    data_dir "$DATA_MNT/update" 0755 "$APP_USER" "$APP_USER"
-    data_dir "$DATA_MNT/cache" 0755 "$APP_USER" "$APP_USER"
+    root_dir "$DATA_MNT" 1775 "$APP_USER"
+    root_dir "$DATA_MNT/app" 0755 root
+    root_dir "$DATA_MNT/app/releases" 0755 root
+    app_dir "$DATA_MNT/update"
+    app_dir "$DATA_MNT/cache"
     # sway.conf includes /data/touch-calibration*.conf: make sure one exists,
     # created by the app user (who rewrites it when calibrating), not by root.
     # touch leaves an existing file's content alone.
@@ -725,8 +754,8 @@ setup_networkmanager() {
     log "NetworkManager: connectivity check, Wi-Fi profiles on $DATA_MNT"
     run install -D -m 0644 -o root -g root "$SCRIPT_DIR/nm-connectivity.conf" \
         /etc/NetworkManager/conf.d/stockticker-connectivity.conf
-    data_dir "$DATA_MNT/network" 0755 root root
-    data_dir "$DATA_MNT/network/system-connections" 0700 root root
+    root_dir "$DATA_MNT/network" 0755 root
+    root_dir "$DATA_MNT/network/system-connections" 0700 root
     local nm_data="$DATA_MNT/network/system-connections"
     # Keep the profiles that exist now (e.g. the install Wi-Fi set in Imager),
     # so the Pi is still on the network after the reboot. (Inside root's own
@@ -749,32 +778,62 @@ setup_networkmanager() {
     elif (( DRY_RUN )); then
         info "[dry-run] add to /etc/fstab: $NM_BIND_LINE"
     else
-        cp -p /etc/fstab /etc/fstab.stockticker.bak
+        # Own name: must not overwrite the pristine fstab.stockticker-data.bak.
+        cp -p /etc/fstab /etc/fstab.stockticker-nm.bak
         printf '%s\n' "$NM_BIND_LINE" >>/etc/fstab
         sync /etc/fstab
-        info "added to /etc/fstab: $NM_BIND_LINE (active after the reboot)"
+        info "added to /etc/fstab: $NM_BIND_LINE (active after the reboot; old file: /etc/fstab.stockticker-nm.bak)"
     fi
     run systemctl daemon-reload
     run systemctl enable NetworkManager.service
 }
 
-# Key-only SSH, but only if the person installing can still get in afterwards.
+# ssh_path_problem USER PATH: prints why sshd (StrictModes) could refuse PATH
+# for USER's key login, or nothing if it looks fine: owned by USER or root and
+# not writable by group or others.
+ssh_path_problem() {
+    local user="$1" path="$2" owner="" mode=""
+    read -r owner mode < <(stat -c '%U %a' "$path" 2>/dev/null || true) || true
+    if [[ -z "$owner" || -z "$mode" ]]; then
+        printf 'cannot read the owner and mode of %s' "$path"
+    elif [[ "$owner" != "$user" && "$owner" != "root" ]]; then
+        printf '%s is owned by %s (must be %s or root)' "$path" "$owner" "$user"
+    elif (( (8#$mode & 8#022) != 0 )); then
+        printf '%s is writable by group or others (mode %s; fix: chmod go-w %s)' "$path" "$mode" "$path"
+    fi
+}
+
+# Key-only SSH, but only if the person installing can still get in afterwards:
+# a key ssh-keygen accepts, in a file and directories sshd will read.
 setup_ssh() {
     log "SSH: key-only login"
-    local user="${SUDO_USER:-}" home="" keys
+    local user="${SUDO_USER:-}" user_home="" keys path problem
     if [[ -z "$user" || "$user" == "root" ]]; then
         warn "cannot tell which user ran sudo: SSH password login left ON.
              Run the installer as 'sudo ./deploy/install.sh' from your own account."
         return 0
     fi
-    home="$(getent passwd "$user" | cut -d: -f6 || true)"
-    keys="$home/.ssh/authorized_keys"
-    if [[ -z "$home" || ! -f "$keys" ]] || ! grep -Eqv '^[[:space:]]*(#|$)' "$keys"; then
+    user_home="$(getent passwd "$user" | cut -d: -f6 || true)"
+    keys="$user_home/.ssh/authorized_keys"
+    if [[ -z "$user_home" || -L "$keys" || ! -f "$keys" ]] || ! grep -Eqv '^[[:space:]]*(#|$)' "$keys"; then
         warn "$user has no key in $keys: SSH password login left ON.
              Add your PC's public key there (deploy/README.md, step 1) and re-run the installer."
         return 0
     fi
-    info "$user has a key in $keys: turning password login off"
+    if ! ssh-keygen -l -f "$keys" >/dev/null; then
+        warn "ssh-keygen finds no valid key in $keys: SSH password login left ON.
+             Put your PC's PUBLIC key there (one line, ssh-ed25519 ...) and re-run the installer."
+        return 0
+    fi
+    for path in "$keys" "$user_home/.ssh" "$user_home"; do
+        problem="$(ssh_path_problem "$user" "$path")"
+        if [[ -n "$problem" ]]; then
+            warn "$problem: sshd could refuse the key, so SSH password login is left ON.
+             Fix it and re-run the installer."
+            return 0
+        fi
+    done
+    info "$user has a valid key in $keys: turning password login off"
     write_file /etc/ssh/sshd_config.d/10-stockticker.conf 0644 root:root <"$SCRIPT_DIR/sshd-keyonly.conf"
     if (( DRY_RUN )); then
         info "[dry-run] sshd -t && systemctl reload ssh.service"
@@ -799,28 +858,11 @@ ExecStart=
 ExecStart=-/sbin/agetty --autologin $APP_USER --noclear %I \$TERM
 EOF
 
-    write_file "$home/.bash_profile" 0644 "$APP_USER:$APP_USER" <<'EOF'
-# StockTicker (written by deploy/install.sh): start the kiosk compositor on tty1.
-[ -f "$HOME/.profile" ] && . "$HOME/.profile"
-if [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$(tty)" = "/dev/tty1" ]; then
-    # Fixed sway IPC socket path: sway uses $SWAYSOCK for its socket when the file
-    # does not exist yet, and stockticker.service has the same path in
-    # /etc/stockticker.env (screen power, calibration). A stale socket from a
-    # crashed session would make sway pick another name, so remove it first.
-    export SWAYSOCK="/run/user/$(id -u)/sway-ipc.sock"
-    rm -f "$SWAYSOCK"
-    # sway's output (and kiosk.sh's) goes to the journal: journalctl -t sway
-    exec systemd-cat --identifier=sway sway
-fi
-EOF
-
-    if (( DRY_RUN )); then
-        info "[dry-run] install $SCRIPT_DIR/sway.conf -> $home/.config/sway/config"
-    else
-        install -d -o "$APP_USER" -g "$APP_USER" -m 0755 "$home/.config" "$home/.config/sway"
-        install -o "$APP_USER" -g "$APP_USER" -m 0644 "$SCRIPT_DIR/sway.conf" "$home/.config/sway/config"
-        info "installed $home/.config/sway/config"
-    fi
+    # Root does no path operation inside the app user's home (the user owns it
+    # and could have put symlinks there): the app user copies its own
+    # .bash_profile from the root-owned deploy/ directory. That profile starts
+    # sway with the root-owned /opt/stockticker/deploy/sway.conf (sway -c).
+    run runuser -u "$APP_USER" -- install -m 0644 "$OPT_DIR/deploy/bash_profile" "$home/.bash_profile"
 }
 
 set_hostname() {
@@ -899,7 +941,11 @@ enable_overlay() {
     bash "$SCRIPT_DIR/overlay.sh" "${args[@]}"
 }
 
+# summary RC: the warnings so far (missing release key, SSH password login
+# left on, ...) and what to do next. Runs from the EXIT trap, so it also
+# shows when a step fails half-way.
 summary() {
+    local rc="${1:-0}"
     log "Summary"
     if (( ${#WARNINGS[@]} )); then
         local w
@@ -907,7 +953,10 @@ summary() {
     else
         info "no warnings"
     fi
-    if (( DRY_RUN )); then
+    if (( rc != 0 )); then
+        info "FAILED (exit $rc): the installer stopped at the ERROR above. Do NOT reboot yet:"
+        info "fix the problem and run the installer again (it is safe to re-run)."
+    elif (( DRY_RUN )); then
         info "dry-run finished: nothing was changed."
     else
         info "done. Reboot now: sudo reboot"
@@ -915,8 +964,16 @@ summary() {
     fi
 }
 
+on_exit() {
+    local rc=$?
+    set +e
+    summary "$rc"
+    exit "$rc"
+}
+
 main() {
     parse_args "$@"
+    trap on_exit EXIT
     preflight "$@"
     # Partition first: with first-boot expansion off, the root partition is still
     # the size of the OS image, too small for the packages until it is grown.
@@ -939,7 +996,6 @@ main() {
     install_app
     start_app
     enable_overlay
-    summary
 }
 
 main "$@"

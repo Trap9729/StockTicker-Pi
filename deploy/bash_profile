@@ -1,0 +1,14 @@
+# StockTicker: ~/.bash_profile of the kiosk user (copied there by
+# deploy/install.sh, as that user). Starts the kiosk compositor on tty1.
+[ -f "$HOME/.profile" ] && . "$HOME/.profile"
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    # Fixed sway IPC socket path: sway uses $SWAYSOCK for its socket when the file
+    # does not exist yet, and stockticker.service has the same path in
+    # /etc/stockticker.env (screen power, calibration). A stale socket from a
+    # crashed session would make sway pick another name, so remove it first.
+    export SWAYSOCK="/run/user/$(id -u)/sway-ipc.sock"
+    rm -f "$SWAYSOCK"
+    # The sway config stays root-owned in /opt (nothing in ~/.config).
+    # sway's output (and kiosk.sh's) goes to the journal: journalctl -t sway
+    exec systemd-cat --identifier=sway sway -c /opt/stockticker/deploy/sway.conf
+fi

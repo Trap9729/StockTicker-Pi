@@ -21,7 +21,8 @@ releases with automatic rollback, and is administered over SSH with keys only.
 | `stockticker-updater.service` | `/etc/systemd/system/` | Root oneshot started by the app: installs the requested release (`python3 -m stockticker_updater install`) |
 | `stockticker-updater-verify.service` | `/etc/systemd/system/` (enabled) | Root oneshot at boot: settles an update a power cut interrupted (`verify-pending`) |
 | `stockticker.env.example` | `/etc/stockticker.env` | Paths, update repository, sway output, session sockets |
-| `sway.conf` | `/home/stockticker/.config/sway/config` | Kiosk compositor: output, touch mapping, window rules (kiosk + portal) |
+| `sway.conf` | `/opt/stockticker/deploy/` (used in place: `sway -c`, root-owned) | Kiosk compositor: output, touch mapping, window rules (kiosk + portal) |
+| `bash_profile` | `/home/stockticker/.bash_profile` (copied by `stockticker` itself) | On tty1: sets `SWAYSOCK`, starts `sway -c /opt/stockticker/deploy/sway.conf` |
 | `kiosk.sh` | `/opt/stockticker/deploy/` | Waits for the backend, keeps Chromium running |
 | `offline.html` | `/opt/stockticker/deploy/` | Static page Chromium shows if the backend is not up after ~90 s; retries every 5 s |
 | `touch-calibrate.py` | `/opt/stockticker/deploy/` | Touch calibration (Settings > System > Kalibrera, or over SSH), saved to `/data/touch-calibration.conf` |
@@ -40,7 +41,9 @@ Also installed: the updater package (`updater/stockticker_updater`) to
 
 - **One user for the appliance: `stockticker`** (groups `video`, `render`,
   `input`, `netdev`; no password, no SSH). tty1 logs in automatically as
-  `stockticker` and `~/.bash_profile` runs `sway`, which starts `kiosk.sh`
+  `stockticker` and `~/.bash_profile` runs
+  `sway -c /opt/stockticker/deploy/sway.conf` (nothing in `~/.config`; the
+  installer does no root file operation in that home), which starts `kiosk.sh`
   (Chromium `--app=http://127.0.0.1:8080/`: a window without browser UI that
   fills the screen as the only tiled window; deliberately not fullscreen, so
   the floating hotel-login window can draw above it). `input` is needed because the
@@ -73,15 +76,22 @@ Also installed: the updater package (`updater/stockticker_updater`) to
 - **Ownership on `/data`**: `/data` itself `root:stockticker 1775` (the app
   replaces `settings.json` atomically, i.e. creates a temp file next to it; the
   sticky bit stops it from renaming root's directories); `/data/app` root;
-  `/data/update`, `/data/cache` owned by `stockticker`; `settings.json(.bak)`
-  and `touch-calibration*.conf` are created by `stockticker` itself (root
-  never creates, chowns or writes files directly in `/data`, and refuses a
-  symlink where it expects one of its directories);
-  `/data/network/system-connections` root 0700.
+  `/data/network/system-connections` root 0700. `/data/update`, `/data/cache`,
+  `settings.json(.bak)` and `touch-calibration*.conf` are created by
+  `stockticker` itself (`runuser`). Root never creates, chowns, chmods or
+  writes the app's paths; it refuses a symlink, or a directory it does not
+  own, where it expects one of its own directories, and stops (instead of
+  chowning) if `update/` or `cache/` exists but is not `stockticker`'s.
 - **Security**: SSH with keys only; the app can only start the updater unit
   (polkit) and set the Wi-Fi country (`sudo iw reg set XX`); Chromium stores
   no passwords or autofill data (hotel logins on a device in public places).
   The settings are open to anyone at the touchscreen, by design.
+  **Accepted residual risk**: the polkit rule gives `stockticker`
+  NetworkManager's `settings.modify.system`, so the app user (and so anyone
+  who takes over the app) can add, change or delete *any* system connection,
+  including Wi-Fi profiles with their passwords and, in principle, wired or
+  VPN profiles. The Wi-Fi screen needs it (saving, forgetting and
+  prioritising networks); NetworkManager has no narrower action for that.
 - **System time** is UTC; the app shows the time zone chosen in its settings.
 
 ## Which OS image
@@ -158,7 +168,9 @@ boot `grep VERSION_CODENAME /etc/os-release` must print `bookworm`.
    Other options: `--disk /dev/mmcblk0`, `--root-size 12GiB`, `--country SE`,
    `--hostname stockticker`, `--repo owner/name`. Re-running is safe.
    Read the summary at the end: it repeats every warning (for example a
-   missing release key or SSH password login left on).
+   missing release key or SSH password login left on). It is also printed
+   when a step fails half-way, then marked FAILED: do not reboot, fix the
+   error and re-run.
 7. **Reboot**: `sudo reboot`. The touchscreen shows the board. Then check over
    SSH:
 
@@ -195,9 +207,12 @@ boot `grep VERSION_CODENAME /etc/os-release` must print `bookworm`.
 9. NetworkManager: connectivity check, the current Wi-Fi profiles copied to
    `/data/network/system-connections`, the bind mount in `/etc/fstab`.
 10. SSH key-only, **only if** the user who ran `sudo` has a key in
-    `~/.ssh/authorized_keys` (otherwise a warning, password login stays on).
-11. Kiosk session (autologin, `.bash_profile`, sway config), host name, Wi-Fi
-    country.
+    `~/.ssh/authorized_keys` that `ssh-keygen -l` accepts, and that file,
+    `~/.ssh` and the home directory belong to that user (or root) and are not
+    writable by group or others (what sshd's StrictModes checks). Otherwise a
+    warning says which check failed, and password login stays on.
+11. Kiosk session (autologin; `.bash_profile` copied by `stockticker` itself
+    from `/opt/stockticker/deploy/bash_profile`), host name, Wi-Fi country.
 12. The app: `python3 -m stockticker_updater install-local --source <checkout>`
     (builds `/data/app/releases/<VERSION>` with its venv and switches
     `current`; skipped with a warning if the installed app is newer than the
@@ -217,7 +232,10 @@ p3, runs `partx -u` + `resize2fs`, and formats p3 only if `blkid -p` finds
 nothing on it. `/etc/fstab` gets
 `UUID=<uuid> /data ext4 defaults,noatime,commit=30,nofail 0 2` (UUID so a USB
 stick called "data" never becomes `/data`; `nofail` so a broken `/data` still
-boots far enough for SSH).
+boots far enough for SSH). Before each change to `/etc/fstab` the old file is
+kept: `/etc/fstab.stockticker-data.bak` (from before the `/data` line, the
+original) and `/etc/fstab.stockticker-nm.bak` (from before the Wi-Fi bind
+mount line).
 
 ## Logs, restart, recovery
 
@@ -312,6 +330,24 @@ assumptions made on the PC (`docs/spike-results.md`, "Antaget (PC)").
       `chromium`/`chromium-browser` instead (Chromium ignoring `--class`), fix
       the sway rules (never with a `^chromium` match, which would also catch
       the portal).
+- [ ] **Chromium `--app` app_ids** (R9): Chromium may ignore `--class` for
+      `--app` windows and name them after the URL instead, in the style
+      `chrome-<host>__<path>-Default` (e.g. `chrome-127.0.0.1__-Default` for
+      the board; the port may appear in it too). Read the real app_id of all
+      three windows: the board, the offline page (`file://`, shown when the
+      backend is down) and the portal window
+      (`swaymsg -t get_tree | grep app_id`). If they are of that style, try in
+      `sway.conf` (and re-check with `get_tree`):
+
+      ```
+      for_window [app_id="^chrome-127\.0\.0\.1"] move to output HDMI-A-1
+      for_window [app_id="^chrome-(?!127\.0\.0\.1)"] floating enable, resize set 1280 720, move position 0 80
+      ```
+
+      The second (portal) rule must not catch the board or the offline page:
+      if the offline page's app_id does not start with `chrome-127.0.0.1`,
+      add it to the lookahead as well, e.g.
+      `^chrome-(?!127\.0\.0\.1|__opt_stockticker)`.
 - [ ] **Portal window app_id and rules** (R9): with a captive-portal network
       (or a phone hotspot with a portal), "Logga in på nätverket" opens a
       window with app_id `stockticker-portal`, floating at 0,80 sized

@@ -180,6 +180,78 @@ def test_polkit_rule_allows_only_starting_the_updater_unit():
     assert "wifi.share" not in code  # no hotspot on this device
 
 
+# Runs the rules file the way polkitd does: polkit.addRule() collects the functions, and for
+# each request they are asked in order until one returns something other than NOT_HANDLED
+# (null in polkit's JavaScript). Prints the decision for each case.
+POLKIT_HARNESS = r"""
+const fs = require("fs");
+const rules = [];
+const polkit = {
+  Result: {NO: "no", YES: "yes", AUTH_SELF: "auth_self", AUTH_SELF_KEEP: "auth_self_keep",
+           AUTH_ADMIN: "auth_admin", AUTH_ADMIN_KEEP: "auth_admin_keep", NOT_HANDLED: null},
+  addRule: (f) => rules.push(f),
+  addAdminRule: () => {},
+  log: () => {},
+};
+new Function("polkit", fs.readFileSync(process.argv[2], "utf8"))(polkit);
+const cases = JSON.parse(fs.readFileSync(0, "utf8"));
+const out = cases.map((c) => {
+  const details = c.details || {};
+  const action = {id: c.id, lookup: (k) => details[k]};
+  const subject = {user: c.user, local: false, active: false, isInGroup: () => false};
+  for (const rule of rules) {
+    const v = rule(action, subject);
+    if (v !== null && v !== undefined) return v;
+  }
+  return null;
+});
+process.stdout.write(JSON.stringify(out));
+"""
+
+NM_ACTIONS = ["settings.modify.system", "settings.modify.own", "network-control",
+              "enable-disable-wifi", "wifi.scan"]
+
+
+def _polkit_decisions(tmp_path, cases):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("needs node")
+    (tmp_path / "harness.js").write_text(POLKIT_HARNESS, encoding="utf-8")
+    out = subprocess.run([node, "harness.js", str(DEPLOY / "50-stockticker.rules")], cwd=tmp_path,
+                         input=json.dumps(cases), capture_output=True, text=True, encoding="utf-8",
+                         timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def _unit(user, unit, verb):
+    return {"user": user, "id": "org.freedesktop.systemd1.manage-units",
+            "details": {"unit": unit, "verb": verb}}
+
+
+def test_polkit_rule_decisions(tmp_path):
+    yes = [_unit("stockticker", "stockticker-updater.service", "start")]
+    yes += [{"user": "stockticker", "id": f"org.freedesktop.NetworkManager.{a}"} for a in NM_ACTIONS]
+    not_yes = [_unit("stockticker", "stockticker-updater.service", v)
+               for v in ("restart", "stop", "reload", "reload-or-restart", "try-restart", "kill")]
+    not_yes += [_unit("stockticker", u, "start")
+                for u in ("stockticker.service", "ssh.service", "stockticker-updater-verify.service")]
+    not_yes += [_unit("stockticker", "stockticker-updater.service", None)]
+    not_yes += [_unit(u, "stockticker-updater.service", "start") for u in ("pi", "owner", "root")]
+    not_yes += [{"user": u, "id": f"org.freedesktop.NetworkManager.{a}"}
+                for u in ("pi", "owner") for a in NM_ACTIONS]
+    not_yes += [{"user": "stockticker", "id": a} for a in (
+        "org.freedesktop.NetworkManager.wifi.share.protected",
+        "org.freedesktop.NetworkManager.wifi.share.open",
+        "org.freedesktop.login1.reboot",
+        "org.freedesktop.systemd1.manage-unit-files",
+    )]
+    decisions = _polkit_decisions(tmp_path, yes + not_yes)
+    assert decisions[: len(yes)] == ["yes"] * len(yes), list(zip(yes, decisions))
+    for case, decision in zip(not_yes, decisions[len(yes):]):
+        assert decision != "yes", case
+
+
 def test_sudoers_allows_exactly_the_regulatory_domain_call():
     assert code_lines(read("stockticker.sudoers")) == [
         "stockticker ALL=(root) NOPASSWD: /usr/sbin/iw reg set [A-Z][A-Z]"
@@ -198,38 +270,85 @@ def test_sshd_dropin_turns_off_password_login():
 
 
 # The home directory is given relative to tmp_path (the script's cwd): a Windows path
-# would put a ":" into the passwd line.
-SSH_STUBS = """
+# would put a ":" into the passwd line. ssh-keygen and stat are stubbed: ssh-keygen accepts
+# the file when KEYGEN_OK=1; stat reports OWNER and MODE for every path it is asked about.
+def ssh_stubs(keygen_ok: bool = True, owner: str = "owner", mode: str = "700") -> str:
+    return f"""
 SUDO_USER=owner
-getent() { echo "owner:x:1000:1000::home:/bin/bash"; }
-sshd() { echo "SSHD $*"; }
+KEYGEN_OK={int(keygen_ok)}
+OWNER={owner}
+MODE={mode}
+getent() {{ echo "owner:x:1000:1000::home:/bin/bash"; }}
+sshd() {{ echo "SSHD $*"; }}
+ssh-keygen() {{
+    echo "SSH-KEYGEN $*" >&2
+    if (( KEYGEN_OK )); then echo "256 SHA256:abc owner@pc (ED25519)"; else echo "not a public key file" >&2; return 255; fi
+}}
+stat() {{
+    case "$*" in
+        *%U*%a*) echo "$OWNER $MODE" ;;
+        *%U*) echo "$OWNER" ;;
+        *%a*) echo "$MODE" ;;
+        *) echo "unexpected stat $*" >&2; return 1 ;;
+    esac
+}}
 setup_ssh
 """
 
 
-def test_password_login_stays_on_without_an_authorized_key(tmp_path):
+def _key_file(tmp_path, text="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample owner@pc\n"):
     home = tmp_path / "home"
     (home / ".ssh").mkdir(parents=True)
-    (home / ".ssh" / "authorized_keys").write_text("# no keys yet\n\n", encoding="utf-8")
-    out = run_install_functions(tmp_path, SSH_STUBS)
+    (home / ".ssh" / "authorized_keys").write_text(text, encoding="utf-8")
+
+
+def test_password_login_stays_on_without_an_authorized_key(tmp_path):
+    _key_file(tmp_path, "# no keys yet\n\n")
+    out = run_install_functions(tmp_path, ssh_stubs(keygen_ok=False))
     assert out.returncode == 0, out.stdout + out.stderr
     assert "10-stockticker.conf" not in out.stdout
     assert "authorized_keys" in out.stderr  # the warning says why
 
 
 def test_password_login_stays_on_without_a_key_file(tmp_path):
-    out = run_install_functions(tmp_path, SSH_STUBS)
+    out = run_install_functions(tmp_path, ssh_stubs())
     assert out.returncode == 0, out.stdout + out.stderr
     assert "10-stockticker.conf" not in out.stdout
 
 
-def test_password_login_is_turned_off_with_an_authorized_key(tmp_path):
-    home = tmp_path / "home"
-    (home / ".ssh").mkdir(parents=True)
-    (home / ".ssh" / "authorized_keys").write_text("ssh-ed25519 AAAAC3Nza owner@pc\n", encoding="utf-8")
-    out = run_install_functions(tmp_path, SSH_STUBS)
+def test_password_login_stays_on_with_a_garbage_key(tmp_path):
+    _key_file(tmp_path, "this is not a key\n")
+    out = run_install_functions(tmp_path, ssh_stubs(keygen_ok=False))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "SSH-KEYGEN -l -f home/.ssh/authorized_keys" in out.stderr
+    assert "10-stockticker.conf" not in out.stdout
+    assert "no valid key" in out.stderr
+
+
+@pytest.mark.parametrize("mode", ["775", "757", "620", "666"])
+def test_password_login_stays_on_when_the_key_is_writable_by_others(tmp_path, mode):
+    _key_file(tmp_path)
+    out = run_install_functions(tmp_path, ssh_stubs(mode=mode))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "10-stockticker.conf" not in out.stdout
+    assert "writable" in out.stderr
+
+
+def test_password_login_stays_on_when_the_key_belongs_to_someone_else(tmp_path):
+    _key_file(tmp_path)
+    out = run_install_functions(tmp_path, ssh_stubs(owner="mallory"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "10-stockticker.conf" not in out.stdout
+    assert "mallory" in out.stderr
+
+
+@pytest.mark.parametrize("owner,mode", [("owner", "700"), ("owner", "600"), ("root", "755"), ("owner", "644")])
+def test_password_login_is_turned_off_with_a_valid_key(tmp_path, owner, mode):
+    _key_file(tmp_path)
+    out = run_install_functions(tmp_path, ssh_stubs(owner=owner, mode=mode))
     assert out.returncode == 0, out.stdout + out.stderr
     assert "/etc/ssh/sshd_config.d/10-stockticker.conf" in out.stdout
+    assert "SSH-KEYGEN -l -f home/.ssh/authorized_keys" in out.stderr
 
 
 # --- install.sh ------------------------------------------------------------------------------
@@ -253,8 +372,42 @@ def test_install_order_overlay_is_last():
     main = install[install.index("\nmain() {"):]
     steps = re.findall(r"^\s{4}([a-z_]+)(?:\s|$)", main, re.M)
     assert steps.index("install_app") < steps.index("start_app") < steps.index("enable_overlay")
-    assert steps[-2:] == ["enable_overlay", "summary"]
+    assert steps[-1] == "enable_overlay"
     assert "overlayroot=tmpfs:recurse=0" in read("overlay.sh")
+
+
+def test_summary_is_printed_from_an_exit_trap():
+    install = INSTALL.read_text(encoding="utf-8")
+    main = install[install.index("\nmain() {"):]
+    lines = [l.strip() for l in main.strip().splitlines()]
+    # Set right after the arguments are read (so --help prints no summary), before any step.
+    assert lines[:3] == ["main() {", 'parse_args "$@"', "trap on_exit EXIT"]
+    assert "summary" not in re.findall(r"^\s{4}([a-z_]+)(?:\s|$)", main, re.M)
+
+
+def test_summary_shows_the_warnings_when_a_later_step_fails(tmp_path):
+    out = run_install_functions(tmp_path, 'trap on_exit EXIT\nwarn "no release key"\ndie "boom"\necho NOT-REACHED\n')
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "NOT-REACHED" not in out.stdout
+    summary = out.stdout[out.stdout.index("Summary"):]
+    assert "! no release key" in summary
+    assert "FAILED" in summary
+    assert "Reboot now" not in summary
+
+
+def test_summary_after_a_good_run(tmp_path):
+    out = run_install_functions(tmp_path, 'trap on_exit EXIT\nwarn "ssh left on"\ntrue\n')
+    assert out.returncode == 0, out.stdout + out.stderr
+    summary = out.stdout[out.stdout.index("Summary"):]
+    assert "! ssh left on" in summary
+    assert "FAILED" not in summary
+    assert "dry-run finished" in summary
+
+
+def test_fstab_backups_have_distinct_names():
+    install = INSTALL.read_text(encoding="utf-8")
+    backups = re.findall(r"cp -p /etc/fstab (\S+)", install)
+    assert len(backups) == 2 and len(set(backups)) == 2, backups
 
 
 def test_install_packages():
@@ -278,26 +431,56 @@ def _install_code_lines() -> list[str]:
     return code_lines(INSTALL.read_text(encoding="utf-8"))
 
 
+def _function_body(name: str) -> str:
+    install = INSTALL.read_text(encoding="utf-8")
+    body = install[install.index(f"\n{name}() {{"):]
+    return body[: body.index("\n}\n")]
+
+
+APP_OWNED = ('"$DATA_MNT/update"', '"$DATA_MNT/cache"')
+
+
 def test_data_ownership():
     lines = _install_code_lines()
-    calls = {l.split()[1]: l.split()[2:] for l in lines if l.startswith('data_dir "$DATA_MNT')}
+    root_dirs = {l.split()[1]: l.split()[2:4] for l in lines if l.startswith('root_dir "$DATA_MNT')}
+    app_dirs = {l.split()[1] for l in lines if l.startswith('app_dir "$DATA_MNT')}
     # Settings are replaced atomically (temp file + rename in /data), so the app's group may
     # create files in /data; the sticky bit stops it from renaming root's app/ and network/.
-    assert calls['"$DATA_MNT"'] == ["1775", "root", '"$APP_USER"']
-    assert calls['"$DATA_MNT/app"'] == ["0755", "root", "root"]
-    assert calls['"$DATA_MNT/app/releases"'] == ["0755", "root", "root"]
-    assert calls['"$DATA_MNT/update"'] == ["0755", '"$APP_USER"', '"$APP_USER"']
-    assert calls['"$DATA_MNT/cache"'] == ["0755", '"$APP_USER"', '"$APP_USER"']
-    assert calls['"$DATA_MNT/network"'] == ["0755", "root", "root"]
-    assert calls['"$DATA_MNT/network/system-connections"'] == ["0700", "root", "root"]
+    assert root_dirs['"$DATA_MNT"'] == ["1775", '"$APP_USER"']
+    assert root_dirs['"$DATA_MNT/app"'] == ["0755", "root"]
+    assert root_dirs['"$DATA_MNT/app/releases"'] == ["0755", "root"]
+    assert root_dirs['"$DATA_MNT/network"'] == ["0755", "root"]
+    assert root_dirs['"$DATA_MNT/network/system-connections"'] == ["0700", "root"]
+    # The app's own directories are made by the app user, never chowned by root.
+    assert app_dirs == set(APP_OWNED)
+    assert not set(APP_OWNED) & set(root_dirs)
+    assert not [l for l in lines if l.startswith("data_dir ")]  # the old helper is gone
+
+
+def test_root_dir_only_makes_root_owned_dirs():
+    body = _function_body("root_dir")
+    assert '[[ -L "$path" ]]' in body
+    assert body.index('[[ -L "$path" ]]') < body.index("mkdir")
+    assert "stat -c %u" in body  # an existing directory must already be root's
+    assert re.search(r'chown -h "root:\$group"', body)
+    assert "install -d" not in body  # install -d follows a symlink put there in the meantime
+
+
+def test_app_dir_is_made_by_the_app_user():
+    body = _function_body("app_dir")
+    assert '[[ -L "$path" ]]' in body
+    assert 'runuser -u "$APP_USER" -- mkdir -p -m 0755 "$path"' in body
+    assert "stat -c %U" in body
+    for root_op in ("chown", "chmod", "install"):
+        assert not re.search(rf"\b{root_op}\b", body), root_op
 
 
 # Paths in /data a root-run step may name: the top-level directories (and the root-only
 # subdirectories inside them), plus read-only uses. Ruling: root never creates, chowns,
 # chmods or writes any other path directly in /data.
 ALLOWED_DATA_PATHS = {
-    '"$DATA_MNT"', '"$DATA_MNT/app"', '"$DATA_MNT/app/releases"', '"$DATA_MNT/update"',
-    '"$DATA_MNT/cache"', '"$DATA_MNT/network"', '"$DATA_MNT/network/system-connections"',
+    '"$DATA_MNT"', '"$DATA_MNT/app"', '"$DATA_MNT/app/releases"',
+    '"$DATA_MNT/network"', '"$DATA_MNT/network/system-connections"',
 }
 
 
@@ -311,35 +494,110 @@ def test_root_never_touches_other_paths_in_data():
             elif token == '"$DATA_MNT/touch-calibration.conf"':
                 # Created by the app user, never by root.
                 assert 'runuser -u "$APP_USER" -- touch' in line, line
+            elif token in APP_OWNED:
+                assert line.startswith("app_dir "), line
             else:
                 raise AssertionError(f"root-run step names {token}: {line}")
         assert not ("chown" in line and "DATA_MNT" in line), line
         assert not re.search(r'\bfind "\$DATA_MNT', line), line
-        # Directories on /data are only made through data_dir, which refuses symlinks.
-        assert not re.search(r'install -d.*"\$DATA_MNT', line), line
+        # Directories on /data are only made through root_dir/app_dir, which refuse symlinks.
+        assert not re.search(r'(install -d|mkdir).*"\$DATA_MNT', line), line
+        assert not re.search(r'^(root_dir|data_dir) "\$DATA_MNT/(update|cache)', line), line
 
 
-def test_data_dir_refuses_symlinks():
+def test_root_never_touches_the_app_users_home():
+    # Ruling: no root path operation inside the app user's home. The sway config stays
+    # root-owned in /opt (sway -c), and .bash_profile is copied there by the app user itself.
     install = INSTALL.read_text(encoding="utf-8")
-    body = install[install.index("\ndata_dir() {"):]
-    body = body[: body.index("\n}\n")]
-    assert '[[ -L "$path" ]]' in body
-    assert body.index('[[ -L "$path" ]]') < body.index("install -d")
-    assert "die " in body
+    assert ".config" not in install
+    for line in _install_code_lines():
+        if "$home" not in line and "/home/" not in line:
+            continue
+        if line.startswith('local home="/home/$APP_USER"'):
+            continue
+        assert line.startswith('run runuser -u "$APP_USER" -- '), line
+    assert ('run runuser -u "$APP_USER" -- install -m 0644 "$OPT_DIR/deploy/bash_profile" '
+            '"$home/.bash_profile"') in _install_code_lines()
+    # bash_profile reaches /opt/stockticker/deploy before the session is set up.
+    main = install[install.index("\nmain() {"):]
+    assert main.index("install_deploy_files") < main.index("setup_session")
 
 
-def test_data_dir_dies_on_a_symlink(tmp_path):
+def test_bash_profile_starts_sway_with_the_root_owned_config():
+    profile = read("bash_profile")
+    assert b"\r\n" not in (DEPLOY / "bash_profile").read_bytes()
+    code = code_lines(profile)
+    assert 'export SWAYSOCK="/run/user/$(id -u)/sway-ipc.sock"' in code
+    assert code.index('export SWAYSOCK="/run/user/$(id -u)/sway-ipc.sock"') < code.index('rm -f "$SWAYSOCK"')
+    assert "exec systemd-cat --identifier=sway sway -c /opt/stockticker/deploy/sway.conf" in code
+    bash = find_bash()
+    if bash is not None:
+        out = subprocess.run([bash, "-n", "bash_profile"], cwd=DEPLOY, capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
+
+
+def test_root_dir_dies_on_a_symlink(tmp_path):
     (tmp_path / "real").mkdir()
     try:
         os.symlink(tmp_path / "real", tmp_path / "link", target_is_directory=True)
     except OSError:
         pytest.skip("cannot create symlinks here")
-    out = run_install_functions(tmp_path, 'data_dir "$PWD/link" 0755 root root\necho END\n')
-    if "END" in out.stdout and "RUN install" in out.stdout:
+    out = run_install_functions(tmp_path, 'root_dir "$PWD/link" 0755 root\necho END\n')
+    if "END" in out.stdout and "RUN mkdir" in out.stdout:
         pytest.skip("this bash does not see Windows symlinks as symlinks")
     assert out.returncode != 0
-    assert "RUN install" not in out.stdout
+    assert "RUN" not in out.stdout
     assert "symlink" in out.stderr
+
+
+def test_root_dir_creates_a_missing_dir(tmp_path):
+    out = run_install_functions(tmp_path, 'root_dir "$PWD/new" 0700 root\necho END\n')
+    assert out.returncode == 0, out.stdout + out.stderr
+    run_lines = [l for l in out.stdout.splitlines() if l.startswith("RUN")]
+    assert run_lines[0].startswith("RUN mkdir -m 0700 ") and run_lines[0].endswith("/new")
+    assert any(l.startswith("RUN chown -h root:root ") for l in run_lines)
+    assert "END" in out.stdout
+
+
+def test_root_dir_dies_on_a_dir_someone_else_owns(tmp_path):
+    (tmp_path / "taken").mkdir()
+    stubs = 'stat() { echo 1001; }\nroot_dir "$PWD/taken" 0755 root\necho END\n'
+    out = run_install_functions(tmp_path, stubs)
+    assert out.returncode != 0
+    assert "RUN" not in out.stdout
+    assert "not owned by root" in out.stderr
+
+
+def test_root_dir_fixes_its_own_existing_dir(tmp_path):
+    (tmp_path / "mine").mkdir()
+    out = run_install_functions(tmp_path, 'stat() { echo 0; }\nroot_dir "$PWD/mine" 1775 stockticker\n')
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "RUN mkdir" not in out.stdout
+    assert "RUN chown -h root:stockticker" in out.stdout
+    assert "RUN chmod 1775" in out.stdout
+
+
+def test_app_dir_creates_a_missing_dir_as_the_app_user(tmp_path):
+    out = run_install_functions(tmp_path, 'app_dir "$PWD/update"\n')
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert re.search(r"^RUN runuser -u stockticker -- mkdir -p -m 0755 \S+/update$", out.stdout, re.M)
+    assert "CHOWN" not in out.stdout and "RUN chown" not in out.stdout
+    assert "INSTALL" not in out.stdout
+
+
+def test_app_dir_leaves_the_app_users_existing_dir_alone(tmp_path):
+    (tmp_path / "cache").mkdir()
+    out = run_install_functions(tmp_path, 'stat() { echo stockticker; }\napp_dir "$PWD/cache"\n')
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "RUN" not in out.stdout
+
+
+def test_app_dir_dies_on_a_dir_someone_else_owns(tmp_path):
+    (tmp_path / "cache").mkdir()
+    out = run_install_functions(tmp_path, 'stat() { echo root; }\napp_dir "$PWD/cache"\necho END\n')
+    assert out.returncode != 0
+    assert "RUN" not in out.stdout
+    assert "not owned by stockticker" in out.stderr
 
 
 def test_calibration_file_is_created_by_the_app_user():
@@ -429,7 +687,7 @@ def test_env_example_has_the_session_and_app_settings():
     assert env["WAYLAND_DISPLAY"] == "wayland-1"
     assert env["SWAYSOCK"] == "/run/user/@STOCKTICKER_UID@/sway-ipc.sock"
     # sway only uses $SWAYSOCK if it is set when sway starts: .bash_profile sets the same path.
-    assert 'SWAYSOCK="/run/user/$(id -u)/sway-ipc.sock"' in INSTALL.read_text(encoding="utf-8")
+    assert 'SWAYSOCK="/run/user/$(id -u)/sway-ipc.sock"' in read("bash_profile")
 
 
 def test_env_example_names_are_read_by_the_app():
