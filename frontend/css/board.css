@@ -23,6 +23,7 @@
 .iconbtn { width: 56px; height: 56px; display: grid; place-items: center; color: var(--text-2); border-radius: 12px; }
 .iconbtn:active { background: var(--surface-3); color: var(--text); }
 .iconbtn .icon { width: 30px; height: 30px; }
+.iconbtn.warn { color: var(--warn); }
 
 .board {
   position: relative;

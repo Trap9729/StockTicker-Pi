@@ -173,3 +173,34 @@
 .dialog p { margin: 0 0 24px; font-size: 1.5rem; font-weight: 600; }
 .dialog-actions { display: flex; gap: 14px; justify-content: flex-end; }
 .dialog-actions .sbtn { min-width: 150px; min-height: 64px; font-size: 1.3rem; }
+
+/* Wi-Fi */
+.tagline.ok { color: var(--up); }
+.tagline.warn { color: var(--warn); }
+.icon.wifi-big { width: 40px; height: 40px; flex: 0 0 auto; }
+.icon.wifi-row { width: 30px; height: 30px; flex: 0 0 auto; }
+.icon.lock { width: 24px; height: 24px; flex: 0 0 auto; color: var(--text-2); }
+.srow.rowlink:disabled { opacity: 0.35; }
+.chips-wrap { display: flex; flex-wrap: wrap; gap: 10px; }
+.chip-btn:disabled, .switch:disabled, .seg:disabled { opacity: 0.35; }
+.portal-banner { border-color: var(--warn); font-size: 1.35rem; font-weight: 600; }
+.limitform [hidden] { display: none; }
+
+/* The strip above the hotel login window: it takes every touch there (below night mode). */
+.portal-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 80px;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 16px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line-strong);
+  font-size: 1.3rem;
+}
+.portal-bar .sbtn { min-width: 160px; min-height: 64px; font-size: 1.4rem; }

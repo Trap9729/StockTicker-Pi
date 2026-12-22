@@ -11,13 +11,14 @@ import { t } from "../../i18n.js";
 import { renderDisplay } from "./display.js";
 import { createEditor } from "./editor.js";
 import { renderRows } from "./rows.js";
-import { BOARD_HASH, SETTINGS_HASH } from "./route.js";
+import { BOARD_HASH } from "./route.js";
 import { frame } from "./screen.js";
 import { renderStockEditor } from "./stock-editor.js";
 import { renderStocks } from "./stocks.js";
 import { renderSystem } from "./system.js";
 import { btn, dialog } from "./ui.js";
 import { renderUpdate } from "./update.js";
+import { renderWifi } from "./wifi.js";
 
 const TILES = [
   { key: "stocks", hash: "#/settings/stocks" },
@@ -28,7 +29,7 @@ const TILES = [
   { key: "update", hash: "#/settings/update" },
 ];
 
-export function renderSettings(root, state) {
+export function renderSettings(root, state, { wifi } = {}) {
   const host = h("div", "settings-host");
   root.replaceChildren(host);
   let current = null; // { root, editor?, destroy() }
@@ -61,12 +62,6 @@ export function renderSettings(root, state) {
     if (!closeDialog) location.hash = hash;
   }
 
-  function placeholder(ctx, titleKey) {
-    const f = frame(ctx, { title: t(titleKey), back: t("settings.back"), backHash: SETTINGS_HASH, editable: false });
-    f.body.append(h("p", "empty-note", t("settings.later")));
-    return { root: f.root, destroy() {} };
-  }
-
   function home(ctx) {
     const f = frame(ctx, {
       title: t("settings.title"),
@@ -88,7 +83,7 @@ export function renderSettings(root, state) {
     const screen = route.screen ?? "home";
     if (screen === "stocks" || screen === "rows") lastList = `#/settings/${screen}`;
     // Screens that edit settings get a fresh working copy of whatever is live right now.
-    const ctx = { state, go, editor: ["stocks", "rows", "display", "stock", "system"].includes(screen) ? createEditor(state) : null };
+    const ctx = { state, go, wifi, editor: ["stocks", "rows", "display", "stock", "system"].includes(screen) ? createEditor(state) : null };
     switch (screen) {
       case "stocks":
         current = renderStocks(ctx);
@@ -109,7 +104,7 @@ export function renderSettings(root, state) {
         current = renderUpdate(ctx);
         break;
       case "wifi":
-        current = placeholder(ctx, `settings.tile.${screen}`);
+        current = renderWifi(ctx);
         break;
       default:
         current = home(ctx);

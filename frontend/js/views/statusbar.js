@@ -4,6 +4,8 @@
 import { el as h, icon } from "../dom.js";
 import { fmtAgo } from "../format.js";
 import { t } from "../i18n.js";
+import { wifiIcon } from "../wifi-icons.js";
+import { wifiIconState } from "./settings/wifi.js";
 
 // Yahoo exchange code -> short Swedish label for the chip.
 const EXCHANGE_LABEL = {
@@ -31,7 +33,6 @@ export function renderStatusbar(root, state, { onWifi, onSettings }) {
   const wifi = h("button", "iconbtn");
   wifi.type = "button";
   wifi.setAttribute("aria-label", t("status.wifi"));
-  wifi.append(icon("i-wifi"));
   wifi.addEventListener("click", () => onWifi?.());
 
   const gear = h("button", "iconbtn");
@@ -59,7 +60,18 @@ export function renderStatusbar(root, state, { onWifi, onSettings }) {
     );
   }
 
+  let wifiShown = ""; // rebuild the icon only when it changes: update() runs every second
+  function drawWifi() {
+    const look = wifiIconState(state.wifi);
+    const key = `${look.kind}${look.bars}`;
+    if (key === wifiShown) return;
+    wifiShown = key;
+    wifi.replaceChildren(wifiIcon(look));
+    wifi.classList.toggle("warn", look.kind !== "bars");
+  }
+
   function update() {
+    drawWifi();
     const nowMs = Date.now();
     clock.textContent = clockText(state.settings.timezone, nowMs);
     unsynced.hidden = state.time_synced !== false;

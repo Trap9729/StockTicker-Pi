@@ -5,8 +5,10 @@ import { t } from "./i18n.js";
 import { initKeyboard } from "./keyboard.js";
 import { isKioskHost } from "./keyboard-logic.js";
 import { createNightOverlay } from "./night-overlay.js";
+import { createPortalBar } from "./portal-bar.js";
 import { helloAction } from "./sync.js";
 import { showToast } from "./toast.js";
+import { createWifiStore } from "./wifi-state.js";
 import { renderBoard } from "./views/board.js";
 import { renderSettings } from "./views/settings/index.js";
 import { parseRoute } from "./views/settings/route.js";
@@ -53,6 +55,28 @@ async function wakeDisplay() {
   night.set("day");
 }
 
+const wifiStore = createWifiStore({
+  state: () => state,
+  get: () => api("GET", "/api/wifi"),
+  onChange: (status) => {
+    statusbar?.update();
+    emitEvent({ type: "wifi", status }); // the Wi-Fi settings screen, when open
+  },
+});
+
+function refreshWifi() {
+  wifiStore.refresh().catch((err) => console.warn("wifi status not available", err));
+}
+
+// The "Klar" bar over the hotel login window: it lives on <body>, outside the screens.
+const portalBar = createPortalBar({
+  api,
+  onClosed: refreshWifi, // most likely logged in now: do not wait for the next periodic check
+  onError: () => showToast(t("wifi.portalFailed")),
+});
+
+const wifi = { refresh: () => wifiStore.refresh(), set: wifiStore.set, openPortal: () => portalBar.open() };
+
 function upsertSeries(s) {
   state.series = [...state.series.filter((x) => !(x.symbol === s.symbol && x.period === s.period)), s];
 }
@@ -63,6 +87,7 @@ async function resync() {
     Object.assign(state, await getState());
     night.set(state.night);
     scheduleDraw();
+    refreshWifi();
   } catch (err) {
     console.warn("resync failed", err);
   }
@@ -101,6 +126,9 @@ function onEvent(ev) {
       state.settings = ev.settings;
       settingsView?.rebase();
       break;
+    case "wifi":
+      wifiStore.set(ev.status);
+      return;
     case "night":
       state.night = ev.state;
       night.set(ev.state);
@@ -163,7 +191,7 @@ function applyRoute() {
   }
   if (!settingsView) {
     unmountBoard();
-    settingsView = renderSettings(root, state);
+    settingsView = renderSettings(root, state, { wifi });
   }
   settingsView.show(route);
 }
@@ -185,6 +213,7 @@ async function boot() {
   if (notice) showToast(t(notice), 8000);
 
   openEvents(onEvent);
+  refreshWifi(); // the Wi-Fi icon; not awaited, nmcli can take a while
   // Tell the updater this version rendered: after two frames the first board is on screen.
   requestAnimationFrame(() => requestAnimationFrame(() => reportUiHealthy(state.version)));
 }
