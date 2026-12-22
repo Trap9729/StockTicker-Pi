@@ -110,8 +110,15 @@ class NightController:
         task.add_done_callback(self._tasks.discard)
 
     async def close(self) -> None:
-        """Wait for power commands started by wake()."""
+        """Shutdown, after run() is cancelled: leave the display on. Nothing would be left to
+        wake it, and the next start may fail."""
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        async with self._power_lock:
+            if self._powered is not True:
+                try:
+                    await self._switch(True)
+                except Exception:  # the rest of the shutdown must still happen
+                    log.exception("could not turn the display on at shutdown")
 
     def _wanted(self, synced: bool) -> NightState:
         settings = self.get_settings()
@@ -136,11 +143,30 @@ class NightController:
         # The lock keeps a slow "off" from landing after a later "on"; the state is read inside it.
         async with self._power_lock:
             want = self.state != "off"
-            if want == self._powered:
-                return
-            if await asyncio.to_thread(self.display.set_power, want):
-                self._powered = want
-                self._power_failed = False
-            elif not self._power_failed:  # retried every evaluate: log once
-                self._power_failed = True
-                log.warning("could not turn the display %s", "on" if want else "off")
+            if want != self._powered:
+                await self._switch(want)
+
+    async def _switch(self, on: bool) -> None:
+        """Run one power command; the caller holds the lock.
+
+        A thread cannot be cancelled, so cancellation waits for the command: releasing the lock
+        earlier would let this command land after a later one.
+        """
+        command = asyncio.ensure_future(asyncio.to_thread(self.display.set_power, on))
+        cancelled: asyncio.CancelledError | None = None
+        while not command.done():
+            try:
+                await asyncio.wait([command])  # does not cancel `command` when we are cancelled
+            except asyncio.CancelledError as e:
+                cancelled = e
+        ok = command.exception() is None and command.result()
+        # A failed or timed-out command may still have acted: unknown, so the next one is sent.
+        self._powered = on if ok else None
+        if ok:
+            self._power_failed = False
+        elif not self._power_failed:  # retried every evaluate: log once
+            self._power_failed = True
+            log.warning("could not turn the display %s", "on" if on else "off")
+        if cancelled is not None:
+            raise cancelled
+        command.result()  # re-raise what set_power raised

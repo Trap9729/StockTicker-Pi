@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import threading
 from datetime import datetime
@@ -263,6 +264,100 @@ async def test_failed_power_call_is_retried(tmp_path):
     assert rig.display.calls == [False, False]
 
 
+async def test_shutdown_while_off_powers_the_display_on(tmp_path):
+    rig = Rig(tmp_path)
+    await rig.night.evaluate()
+    await rig.night.close()
+    assert rig.display.calls == [False, True]
+
+
+async def test_shutdown_during_an_off_command_ends_with_on(tmp_path):
+    rig = Rig(tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    finished: list[bool] = []
+
+    def slow(on: bool) -> bool:
+        if not on:
+            entered.set()
+            release.wait(5)
+        finished.append(on)
+        return True
+
+    rig.display.set_power = slow
+    task = asyncio.create_task(rig.night.run())
+    await until(entered.is_set)
+
+    async def shutdown():  # what the lifespan does
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        await rig.night.close()
+
+    stopping = asyncio.create_task(shutdown())
+    await asyncio.sleep(0.05)
+    assert finished == [] and not stopping.done()  # waits for the command in flight
+    release.set()
+    await stopping
+    assert finished == [False, True]
+    assert task.cancelled()
+
+
+async def test_a_failed_command_leaves_the_power_unknown(tmp_path):
+    rig = Rig(tmp_path, now="2026-12-22T12:00")
+    await rig.night.evaluate()
+    rig.now = epoch("2026-12-22T23:30")
+    rig.display.ok = False  # e.g. a timeout: the "off" may or may not have happened
+    await rig.night.evaluate()
+    rig.display.ok = True
+    rig.night.wake()
+    await rig.night.close()
+    assert rig.display.calls == [True, False, True]
+
+
+async def test_losing_sync_at_night_powers_the_display_on(tmp_path):
+    rig = Rig(tmp_path)
+    await rig.night.evaluate()
+    assert rig.night.state == "off"
+    rig.synced = False
+    await rig.night.evaluate()
+    assert rig.night.state == "day"
+    assert rig.display.calls == [False, True]
+
+
+async def states_at(rig: Rig, utc_times: list[str]) -> list[str]:
+    out = []
+    for t in utc_times:
+        rig.now = datetime.fromisoformat(t + "+00:00").timestamp()
+        await rig.night.evaluate()
+        out.append(rig.night.state)
+    await rig.night.close()
+    return out
+
+
+async def test_dst_spring_a_start_in_the_skipped_hour_begins_at_three(tmp_path):
+    # Stockholm, 2027-03-28: 02:00 CET jumps to 03:00 CEST, so 02:30 never shows on the clock.
+    rig = Rig(tmp_path)
+    rig.settings = Settings(night=same("02:30", "06:00").model_copy(update={"action": "dim"}))
+    assert await states_at(rig, ["2027-03-28T00:59", "2027-03-28T01:00"]) == ["day", "dim"]  # 01:59, 03:00
+
+
+async def test_dst_autumn_follows_the_wall_clock(tmp_path):
+    # Stockholm, 2027-10-31: 03:00 CEST falls back to 02:00 CET. The window is a wall-clock one,
+    # so a 23:00-02:30 night ends at the first 02:30 and resumes for the repeated half hour.
+    # Accepted: once a year, for 30 minutes.
+    rig = Rig(tmp_path)
+    rig.settings = Settings(night=same("23:00", "02:30").model_copy(update={"action": "dim"}))
+    utc = [
+        "2027-10-31T00:29",  # 02:29 CEST
+        "2027-10-31T00:30",  # 02:30 CEST
+        "2027-10-31T00:59",  # 02:59 CEST
+        "2027-10-31T01:00",  # 02:00 CET
+        "2027-10-31T01:29",  # 02:29 CET
+        "2027-10-31T01:30",  # 02:30 CET
+    ]
+    assert await states_at(rig, utc) == ["dim", "day", "day", "dim", "dim", "day"]
+
+
 async def test_run_survives_a_failing_evaluate(tmp_path, monkeypatch):
     rig = Rig(tmp_path)
     monkeypatch.setattr("stockticker.night.EVALUATE_SECONDS", 0)
@@ -333,6 +428,15 @@ async def test_put_settings_applies_night_mode_at_once(config):
         body = Settings(night=N.model_copy(update={"action": "dim"})).model_dump(mode="json")
         assert (await c.put("/api/settings", json=body)).status_code == 200
         await until(lambda: app.state.night.state == "dim")
+
+
+async def test_lifespan_exit_while_off_powers_the_display_on(config):
+    app = create_app(config, deps=Deps(source=FakeSource(seed=1), clock=lambda: epoch("2026-12-22T23:30")))
+    app.state.store.save(Settings(night=N))
+    display = app.state.night.display
+    async with app.router.lifespan_context(app):
+        await until(lambda: display.calls == [False])
+    assert display.calls == [False, True]
 
 
 async def test_fake_hw_uses_fake_display_and_is_always_synced(config):
