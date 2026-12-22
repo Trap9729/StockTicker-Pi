@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # StockTicker kiosk browser loop, started by sway (`exec /opt/stockticker/deploy/kiosk.sh`).
 #
-# Waits for the backend, then runs Chromium fullscreen on the touchscreen and
+# Waits for the backend, then runs Chromium (an --app window filling the
+# touchscreen; deliberately not fullscreen, see main) and
 # restarts it (after a short delay) whenever it exits or crashes. If the backend
 # is not up within BACKEND_WAIT_S, Chromium shows the static offline page
 # (deploy/offline.html), which switches to the app by itself once it answers.
@@ -84,18 +85,22 @@ main() {
         read -r -a extra_flags <<<"$extra"
     fi
 
+    # NOT --kiosk: that makes the window fullscreen, and sway does not draw the
+    # floating captive-portal window over a fullscreen one. --app gives a window
+    # without tabs or address bar; as the only tiled window on workspace 1 (no
+    # bar, borders or gaps in sway.conf) it fills the 1280x800 screen anyway.
+    # Antaget (PC) -- verifiera på Pi: no title bar is drawn around it.
     local -a flags=(
-        --kiosk
         # Own Wayland app_id, so sway's kiosk rule never matches the captive-portal
         # window (started by the app with --class=stockticker-portal).
         --class=stockticker-kiosk
         --ozone-platform=wayland
         --noerrdialogs
+        --disable-session-crashed-bubble
         --disable-infobars
         --disable-pinch
         --overscroll-history-navigation=0
-        --disable-translate
-        --disable-features=Translate
+        --disable-features=TranslateUI
         --password-store=basic
         --no-first-run
         --user-data-dir="$PROFILE_DIR"
@@ -121,7 +126,7 @@ main() {
         # /tmp lives in RAM under the overlay root, so keep it small.
         rm -rf -- "$PROFILE_DIR" "$CACHE_DIR"
         set +e
-        "$chromium" "${flags[@]}" "${extra_flags[@]}" "$page"
+        "$chromium" "${flags[@]}" "${extra_flags[@]}" --app="$page"
         local rc=$?
         set -e
         log "chromium exited with status $rc; restarting in ${RESTART_DELAY}s"

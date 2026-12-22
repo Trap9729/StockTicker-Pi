@@ -22,7 +22,7 @@ Pending (Pi).
 
 Antaget (PC) — verifiera på Pi: portalfönstret startas som Chromium --app med --class=stockticker-portal (app_id antas bli "stockticker-portal") och wvkbd-mobintl som tangentbord; sway-regler i deploy-steget matchar detta app_id.
 
-Antaget (PC) — verifiera på Pi: kiosk-Chromium startas med --class=stockticker-kiosk och sway-regeln för kiosken matchar bara det app_id, så att den aldrig träffar portalfönstret. Osäkert: sway ritar kanske inte flytande fönster medan arbetsytan har ett helskärmsfönster (kiosken); kontrollera först att portalfönstret syns alls (deploy/README.md, "Verifiera på Pi").
+Antaget (PC) — verifiera på Pi: kiosk-Chromium är INTE i helskärm (sway ritar inte flytande fönster ovanför ett helskärmsfönster). Den startas som `--app=http://127.0.0.1:8080/ --class=stockticker-kiosk` och är det enda tilade fönstret på arbetsyta 1 utan ram, list och mellanrum, så den fyller 1280×800 utan namnlist. sway-regeln för kiosken matchar bara app_id "stockticker-kiosk" och träffar aldrig portalfönstret, som flyter ovanpå (1280×720 på 0,80) under kioskens "Klar"-list.
 
 ## NM profiles on /data
 

@@ -518,7 +518,9 @@ add_fstab_and_mount() {
         sync /etc/fstab
         info "added to /etc/fstab: $line"
     fi
-    run install -d -m 0755 "$DATA_MNT"
+    if [[ -L "$DATA_MNT" || ! -e "$DATA_MNT" ]]; then
+        data_dir "$DATA_MNT" 0755 root root      # the mount point (dies on a symlink)
+    fi
     run systemctl daemon-reload
     if (( DRY_RUN )); then
         info "[dry-run] mount $DATA_MNT (via data.mount) if not mounted"
@@ -532,36 +534,44 @@ add_fstab_and_mount() {
     fi
 }
 
+# data_dir PATH MODE OWNER GROUP: create or fix one directory on /data as root.
+# /data is writable by the app's group, so the app user could have put a symlink
+# where a directory is expected: refuse it instead of following it (install -d
+# would chown/chmod the link's target).
+data_dir() {
+    local path="$1" mode="$2" owner="$3" group="$4"
+    if [[ -L "$path" ]]; then
+        die "$path is a symlink: refusing to touch it as root. Check what it points to, remove it, re-run."
+    fi
+    if [[ -e "$path" && ! -d "$path" ]]; then
+        die "$path exists but is not a directory: refusing to touch it. Check it, remove it, re-run."
+    fi
+    run install -d -m "$mode" -o "$owner" -g "$group" "$path"
+}
+
 # Ownership on /data (see deploy/README.md, "How it fits together"):
 #   /data                      root:stockticker 1775 (see below)
 #   /data/app                  root (releases, current, pending.json, .lock: the updater's)
 #   /data/update, /data/cache  stockticker (request.json / quote cache)
 #   /data/network/...          root 0700 (Wi-Fi secrets, setup_networkmanager)
-#   settings.json(.bak), touch-calibration*.conf: stockticker
+#   settings.json(.bak), touch-calibration*.conf: created by the app user itself
+# Root only ever creates or fixes these directories (through data_dir); it never
+# creates, chowns, chmods or writes any other path directly in /data.
 setup_data_dirs() {
     log "Data directories in $DATA_MNT"
     # The app replaces settings.json atomically (temp file + rename in /data),
     # so its group may create files in /data. The sticky bit means it can only
     # rename or delete its OWN files there, never root's app/ (the code the root
     # updater runs) or network/ (Wi-Fi secrets).
-    run install -d -m 1775 -o root -g "$APP_USER" "$DATA_MNT"
-    run install -d -m 0755 -o root -g root "$DATA_MNT/app"
-    run install -d -m 0755 -o root -g root "$DATA_MNT/app/releases"
-    run install -d -m 0755 -o "$APP_USER" -g "$APP_USER" "$DATA_MNT/update"
-    run install -d -m 0755 -o "$APP_USER" -g "$APP_USER" "$DATA_MNT/cache"
-    local cal="$DATA_MNT/touch-calibration.conf"
-    if (( DRY_RUN )); then
-        info "[dry-run] create $cal empty (owner $APP_USER) unless it exists; sway.conf includes it"
-        info "[dry-run] chown -h $APP_USER: $DATA_MNT/settings.json* and $DATA_MNT/touch-calibration*.conf (files only)"
-        return 0
-    fi
-    if [[ ! -e "$cal" && ! -L "$cal" ]]; then
-        install -m 0644 -o "$APP_USER" -g "$APP_USER" /dev/null "$cal"
-    fi
-    # Files the app writes (also after a restore made as root). -h: never follow
-    # a symlink the app user could have put there.
-    find "$DATA_MNT" -maxdepth 1 -xdev -type f \( -name 'settings.json*' -o -name 'touch-calibration*.conf' \) \
-        -exec chown -h "$APP_USER:$APP_USER" {} +
+    data_dir "$DATA_MNT" 1775 root "$APP_USER"
+    data_dir "$DATA_MNT/app" 0755 root root
+    data_dir "$DATA_MNT/app/releases" 0755 root root
+    data_dir "$DATA_MNT/update" 0755 "$APP_USER" "$APP_USER"
+    data_dir "$DATA_MNT/cache" 0755 "$APP_USER" "$APP_USER"
+    # sway.conf includes /data/touch-calibration*.conf: make sure one exists,
+    # created by the app user (who rewrites it when calibrating), not by root.
+    # touch leaves an existing file's content alone.
+    run runuser -u "$APP_USER" -- touch "$DATA_MNT/touch-calibration.conf"
 }
 
 # --- configuration ----------------------------------------------------------------
@@ -715,21 +725,22 @@ setup_networkmanager() {
     log "NetworkManager: connectivity check, Wi-Fi profiles on $DATA_MNT"
     run install -D -m 0644 -o root -g root "$SCRIPT_DIR/nm-connectivity.conf" \
         /etc/NetworkManager/conf.d/stockticker-connectivity.conf
-    run install -d -m 0755 -o root -g root "$DATA_MNT/network"
-    run install -d -m 0700 -o root -g root "$DATA_MNT/network/system-connections"
-    local data_dir="$DATA_MNT/network/system-connections"
+    data_dir "$DATA_MNT/network" 0755 root root
+    data_dir "$DATA_MNT/network/system-connections" 0700 root root
+    local nm_data="$DATA_MNT/network/system-connections"
     # Keep the profiles that exist now (e.g. the install Wi-Fi set in Imager),
-    # so the Pi is still on the network after the reboot.
+    # so the Pi is still on the network after the reboot. (Inside root's own
+    # network/ directory, which the app user cannot write.)
     if (( DRY_RUN )); then
-        info "[dry-run] copy $NM_ETC_DIR/* to $data_dir (only if that is empty and not yet bind-mounted)"
+        info "[dry-run] copy $NM_ETC_DIR/* to $nm_data (only if that is empty and not yet bind-mounted)"
     elif mountpoint -q "$NM_ETC_DIR"; then
-        info "$NM_ETC_DIR is already the bind mount of $data_dir"
-    elif [[ -z "$(ls -A "$data_dir")" ]]; then
-        cp -a "$NM_ETC_DIR/." "$data_dir/"
+        info "$NM_ETC_DIR is already the bind mount of $nm_data"
+    elif [[ -z "$(ls -A "$nm_data")" ]]; then
+        cp -a "$NM_ETC_DIR/." "$nm_data/"
         sync
-        info "copied the existing profiles to $data_dir: $(ls "$data_dir" | tr '\n' ' ')"
+        info "copied the existing profiles to $nm_data: $(ls "$nm_data" | tr '\n' ' ')"
     else
-        info "$data_dir already has profiles: kept"
+        info "$nm_data already has profiles: kept"
     fi
     # Antaget (PC) -- verifiera på Pi: the bind mount is in place before
     # NetworkManager starts, and profiles saved from the app survive reboots.

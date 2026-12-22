@@ -274,19 +274,90 @@ def test_app_user_groups_include_input():
     assert 'loginctl enable-linger "$APP_USER"' in install
 
 
+def _install_code_lines() -> list[str]:
+    return code_lines(INSTALL.read_text(encoding="utf-8"))
+
+
 def test_data_ownership():
-    install = INSTALL.read_text(encoding="utf-8")
-    lines = [l.strip() for l in install.splitlines()]
-    update = [l for l in lines if '"$DATA_MNT/update"' in l and "install -d" in l]
-    assert update and all('-o "$APP_USER"' in l for l in update)
-    app = [l for l in lines if re.search(r'"\$DATA_MNT/app(/releases)?"', l)]
-    assert app and all("-o root" in l and "APP_USER" not in l for l in app)
-    nm = [l for l in lines if '"$DATA_MNT/network/system-connections"' in l and "install -d" in l]
-    assert nm and all("-m 0700" in l and "-o root" in l for l in nm)
-    assert "chown -R" not in "\n".join(l for l in lines if "$DATA_MNT\"" in l or "$DATA_MNT " in l)
+    lines = _install_code_lines()
+    calls = {l.split()[1]: l.split()[2:] for l in lines if l.startswith('data_dir "$DATA_MNT')}
     # Settings are replaced atomically (temp file + rename in /data), so the app's group may
     # create files in /data; the sticky bit stops it from renaming root's app/ and network/.
-    assert any('-m 1775 -o root -g "$APP_USER" "$DATA_MNT"' in l for l in lines)
+    assert calls['"$DATA_MNT"'] == ["1775", "root", '"$APP_USER"']
+    assert calls['"$DATA_MNT/app"'] == ["0755", "root", "root"]
+    assert calls['"$DATA_MNT/app/releases"'] == ["0755", "root", "root"]
+    assert calls['"$DATA_MNT/update"'] == ["0755", '"$APP_USER"', '"$APP_USER"']
+    assert calls['"$DATA_MNT/cache"'] == ["0755", '"$APP_USER"', '"$APP_USER"']
+    assert calls['"$DATA_MNT/network"'] == ["0755", "root", "root"]
+    assert calls['"$DATA_MNT/network/system-connections"'] == ["0700", "root", "root"]
+
+
+# Paths in /data a root-run step may name: the top-level directories (and the root-only
+# subdirectories inside them), plus read-only uses. Ruling: root never creates, chowns,
+# chmods or writes any other path directly in /data.
+ALLOWED_DATA_PATHS = {
+    '"$DATA_MNT"', '"$DATA_MNT/app"', '"$DATA_MNT/app/releases"', '"$DATA_MNT/update"',
+    '"$DATA_MNT/cache"', '"$DATA_MNT/network"', '"$DATA_MNT/network/system-connections"',
+}
+
+
+def test_root_never_touches_other_paths_in_data():
+    for line in _install_code_lines():
+        for token in re.findall(r'"\$DATA_MNT[^"\s]*"', line):
+            if token in ALLOWED_DATA_PATHS:
+                continue
+            if token == '"$DATA_MNT/app/current"':
+                assert line.split("=", 1)[-1].lstrip('"$(').startswith("readlink "), line
+            elif token == '"$DATA_MNT/touch-calibration.conf"':
+                # Created by the app user, never by root.
+                assert 'runuser -u "$APP_USER" -- touch' in line, line
+            else:
+                raise AssertionError(f"root-run step names {token}: {line}")
+        assert not ("chown" in line and "DATA_MNT" in line), line
+        assert not re.search(r'\bfind "\$DATA_MNT', line), line
+        # Directories on /data are only made through data_dir, which refuses symlinks.
+        assert not re.search(r'install -d.*"\$DATA_MNT', line), line
+
+
+def test_data_dir_refuses_symlinks():
+    install = INSTALL.read_text(encoding="utf-8")
+    body = install[install.index("\ndata_dir() {"):]
+    body = body[: body.index("\n}\n")]
+    assert '[[ -L "$path" ]]' in body
+    assert body.index('[[ -L "$path" ]]') < body.index("install -d")
+    assert "die " in body
+
+
+def test_data_dir_dies_on_a_symlink(tmp_path):
+    (tmp_path / "real").mkdir()
+    try:
+        os.symlink(tmp_path / "real", tmp_path / "link", target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot create symlinks here")
+    out = run_install_functions(tmp_path, 'data_dir "$PWD/link" 0755 root root\necho END\n')
+    if "END" in out.stdout and "RUN install" in out.stdout:
+        pytest.skip("this bash does not see Windows symlinks as symlinks")
+    assert out.returncode != 0
+    assert "RUN install" not in out.stdout
+    assert "symlink" in out.stderr
+
+
+def test_calibration_file_is_created_by_the_app_user():
+    lines = _install_code_lines()
+    assert any('runuser -u "$APP_USER" -- touch "$DATA_MNT/touch-calibration.conf"' in l for l in lines)
+
+
+def test_overlay_script_only_reads_data():
+    for line in code_lines(read("overlay.sh")):
+        if "/data" in line:
+            assert "findmnt" in line or line.startswith(("log ", "warn ")), line
+
+
+def test_updater_only_uses_its_own_data_dirs():
+    pkg = ROOT / "updater" / "stockticker_updater"
+    for path in pkg.glob("*.py"):
+        for literal in re.findall(r'Path\("(/data[^"]*)"\)', path.read_text(encoding="utf-8")):
+            assert literal in ("/data/app", "/data/update"), (path.name, literal)
 
 
 def test_missing_release_key_is_only_a_warning(tmp_path):
@@ -402,11 +473,32 @@ def test_kiosk_rules_never_match_the_portal_window():
             assert not re.search(pattern, "chromium"), line
 
 
+def test_kiosk_window_is_never_fullscreen():
+    # sway does not draw floating windows (the portal) over a fullscreen one: the kiosk is a
+    # plain tiled window that fills the screen (no bar, borders or gaps).
+    lines = code_lines(read("sway.conf"))
+    assert not [l for l in lines if "fullscreen enable" in l]
+    kiosk_rules = [l for l in lines if 'app_id="^stockticker-kiosk$"' in l]
+    assert kiosk_rules and not any("fullscreen" in l for l in kiosk_rules)
+    for needed in ("default_border none", "gaps inner 0", "gaps outer 0"):
+        assert needed in lines
+    assert not [l for l in lines if l.startswith("bar")]
+    conf = read("sway.conf")
+    i = conf.index('for_window [app_id="^stockticker-kiosk$"]')
+    assert "Antaget (PC) — verifiera på Pi" in conf[max(0, i - 700): i]
+
+
 def test_kiosk_script():
     kiosk = read("kiosk.sh")
     assert 'readonly URL="http://127.0.0.1:8080/"' in kiosk
-    assert "--kiosk" in kiosk
-    assert "--class=stockticker-kiosk" in kiosk
+    code = "\n".join(code_lines(kiosk))
+    assert "--kiosk" not in code
+    assert "--start-fullscreen" not in code
+    assert '--app="$page"' in code
+    for flag in ("--class=stockticker-kiosk", "--noerrdialogs", "--disable-session-crashed-bubble",
+                 "--disable-infobars", "--disable-pinch", "--overscroll-history-navigation=0",
+                 "--disable-features=TranslateUI", "--no-first-run", '--user-data-dir="$PROFILE_DIR"'):
+        assert flag in code, flag
     assert "file:///opt/stockticker/deploy/offline.html" in kiosk
     assert "/etc/stockticker.env" in kiosk
     offline = read("offline.html")

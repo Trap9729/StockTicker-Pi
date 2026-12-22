@@ -41,7 +41,9 @@ Also installed: the updater package (`updater/stockticker_updater`) to
 - **One user for the appliance: `stockticker`** (groups `video`, `render`,
   `input`, `netdev`; no password, no SSH). tty1 logs in automatically as
   `stockticker` and `~/.bash_profile` runs `sway`, which starts `kiosk.sh`
-  (Chromium `--kiosk http://127.0.0.1:8080/`). `input` is needed because the
+  (Chromium `--app=http://127.0.0.1:8080/`: a window without browser UI that
+  fills the screen as the only tiled window; deliberately not fullscreen, so
+  the floating hotel-login window can draw above it). `input` is needed because the
   app reads the touchscreen itself (touch wakes the screen at night).
 - **The backend is a system service running as that same user**, bound to
   `127.0.0.1` only (the app also checks the Host header). It reaches the sway
@@ -71,8 +73,10 @@ Also installed: the updater package (`updater/stockticker_updater`) to
 - **Ownership on `/data`**: `/data` itself `root:stockticker 1775` (the app
   replaces `settings.json` atomically, i.e. creates a temp file next to it; the
   sticky bit stops it from renaming root's directories); `/data/app` root;
-  `/data/update`, `/data/cache`, `settings.json(.bak)`,
-  `touch-calibration*.conf` owned by `stockticker`;
+  `/data/update`, `/data/cache` owned by `stockticker`; `settings.json(.bak)`
+  and `touch-calibration*.conf` are created by `stockticker` itself (root
+  never creates, chowns or writes files directly in `/data`, and refuses a
+  symlink where it expects one of its directories);
   `/data/network/system-connections` root 0700.
 - **Security**: SSH with keys only; the app can only start the updater unit
   (polkit) and set the Wi-Fi country (`sudo iw reg set XX`); Chromium stores
@@ -301,20 +305,18 @@ assumptions made on the PC (`docs/spike-results.md`, "Antaget (PC)").
 - [ ] **sway IPC socket** (R9): `ls /run/user/$(id -u stockticker)` shows
       `sway-ipc.sock` and `wayland-1`; `sudo -u stockticker
       SWAYSOCK=/run/user/$(id -u stockticker)/sway-ipc.sock swaymsg -t get_outputs` works.
-- [ ] **Kiosk app_id** (R9): `swaymsg -t get_tree | grep app_id` shows
-      `stockticker-kiosk` for the board (Chromium on Wayland takes it from
-      `--class`). If it shows `chromium`/`chromium-browser`, the board still
-      goes fullscreen (`--kiosk`), but fix the sway rules.
+- [ ] **Kiosk window** (R9): the board is a Chromium `--app` window, NOT
+      fullscreen (`swaymsg -t get_tree`: app_id `stockticker-kiosk`,
+      `"fullscreen_mode": 0`, rect 1280x800 at 0,0). It shows no title bar,
+      tabs or address bar, and fills the whole screen. If the app_id is
+      `chromium`/`chromium-browser` instead (Chromium ignoring `--class`), fix
+      the sway rules (never with a `^chromium` match, which would also catch
+      the portal).
 - [ ] **Portal window app_id and rules** (R9): with a captive-portal network
       (or a phone hotspot with a portal), "Logga in på nätverket" opens a
       window with app_id `stockticker-portal`, floating at 0,80 sized
-      1280x720, under the kiosk's "Klar" bar. **Check first whether it is
-      visible at all**: sway may not draw floating windows while the
-      workspace has a fullscreen window (the kiosk). If it is hidden, the
-      rule needs to take the kiosk out of fullscreen while the portal is open
-      (e.g. `for_window [app_id="^stockticker-portal$"] ...; [app_id="^stockticker-kiosk$"] fullscreen disable`
-      and a way back), and check that Chromium then shows no toolbar. "Klar"
-      closes the window in every case.
+      1280x720, drawn above the tiled kiosk window and under the kiosk's
+      "Klar" bar, which stays visible and tappable. "Klar" closes it.
 - [ ] **wvkbd** (R9): `wvkbd-mobintl` appears above the portal window, types
       into its fields (å ä ö), and disappears with "Klar".
 - [ ] **NM bind mount** (R9): after reboot `findmnt /etc/NetworkManager/system-connections`
