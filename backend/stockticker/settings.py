@@ -132,9 +132,11 @@ def elements_for(settings: Settings, stock: Stock) -> list[Element]:
 
 
 def preserve_backend_state(incoming: Settings, current: Settings) -> Settings:
-    """The backend owns `limit.armed` (the alert engine flips it); a client PUT carries a snapshot
-    that may predate that. Existing limits (same stock id and limit id) keep the stored value,
-    new limits keep what the client sent. Returns a new Settings; inputs are untouched."""
+    """The backend owns `limit.armed` (the alert engine flips it) and `wifi_country` (only
+    PUT /api/wifi/country changes it, since it must also be applied); a client PUT carries a
+    snapshot that may predate either. Existing limits (same stock id and limit id) keep the
+    stored value, new limits keep what the client sent. Returns a new Settings; inputs are
+    untouched."""
     armed = {(s.id, lim.id): lim.armed for s in current.stocks for lim in s.limits}
     stocks = [
         s.model_copy(
@@ -146,7 +148,7 @@ def preserve_backend_state(incoming: Settings, current: Settings) -> Settings:
         )
         for s in incoming.stocks
     ]
-    return incoming.model_copy(update={"stocks": stocks})
+    return incoming.model_copy(update={"stocks": stocks, "wifi_country": current.wifi_country})
 
 
 CURRENT_SCHEMA_VERSION = 1

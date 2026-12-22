@@ -20,9 +20,13 @@ Fixtures: `backend/tests/fixtures/chart_tel2.json`, `chart_btc_2d.json`, `chart_
 
 Pending (Pi).
 
+Antaget (PC) — verifiera på Pi: portalfönstret startas som Chromium --app med --class=stockticker-portal (app_id antas bli "stockticker-portal") och wvkbd-mobintl som tangentbord; sway-regler i deploy-steget matchar detta app_id.
+
 ## NM profiles on /data
 
 Pending (Pi).
+
+Antaget (PC) — verifiera på Pi: NetworkManager-profiler sparas i /data/network/system-connections via bind-mount före NetworkManager.service; appen använder bara nmcli och bryr sig inte om var profilerna ligger.
 
 ## Display power
 

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, dataclass
@@ -12,9 +13,11 @@ from typing import Literal
 
 import httpx
 from fastapi import FastAPI, Query, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .alerts import AlertEngine
 from .cache import QuoteCache
@@ -24,6 +27,7 @@ from .display import Display, FakeDisplay, SwayDisplay, TouchWaker
 from .events import EventBus
 from .night import NightController
 from .poller import Poller
+from .portal import FakeProcess, PortalError, PortalWindow, spawn
 from .proc import CmdResult, run_cmd
 from .quotes.fake import FakeSource
 from .quotes.model import QuoteSource, SourceError
@@ -32,6 +36,7 @@ from .settings import Settings, preserve_backend_state
 from .settings_store import SettingsStore
 from .system import BgFactory, CalibrationBusy, Calibrator, about, default_run_bg
 from .updates import InstallError, UpdateManager
+from .wifi import Eap, FakeWifi, Wifi, WifiError
 
 log = logging.getLogger(__name__)
 
@@ -39,10 +44,33 @@ ERR_NO_YAHOO = "Ingen kontakt med Yahoo"
 ERR_BUSY = "Uppdatering pågår"
 ERR_NOT_AVAILABLE = "Ingen ny version att installera"
 SSE_KEEPALIVE_S = 15.0
+WIFI_CHECK_S = 60.0
+_UUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 class VersionBody(BaseModel):
     version: str
+
+
+class EnterpriseBody(BaseModel):
+    identity: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=256)
+    eap: Eap
+
+
+class ConnectBody(BaseModel):
+    ssid: str = Field(min_length=1, max_length=64)
+    password: str | None = Field(default=None, max_length=256)
+    hidden: bool = False
+    enterprise: EnterpriseBody | None = None
+
+
+class PriorityBody(BaseModel):
+    priority: int = Field(ge=-999, le=999)  # NetworkManager's range
+
+
+class CountryBody(BaseModel):
+    cc: str = Field(pattern=r"^[A-Z]{2}$")
 
 
 @dataclass
@@ -50,7 +78,8 @@ class Deps:
     """Injectable collaborators; None means "build the production default in create_app".
 
     night_state defaults to the night controller's state; time_synced to timedatectl (always
-    True with fake hardware). Later tasks add a Wi-Fi runner, ...
+    True with fake hardware). wifi and portal default to nmcli and Chromium, or to in-memory
+    fakes with fake hardware.
     """
 
     source: QuoteSource | None = None
@@ -61,6 +90,8 @@ class Deps:
     update_client: httpx.AsyncClient | None = None  # GitHub API client (tests inject a MockTransport)
     run: Callable[[list[str]], CmdResult] = run_cmd  # external commands (systemctl, ...)
     run_bg: BgFactory = default_run_bg  # long-running child processes (calibration)
+    wifi: Wifi | FakeWifi | None = None
+    portal: PortalWindow | None = None
 
 
 async def sse_stream(bus: EventBus, version: str, keepalive: float = SSE_KEEPALIVE_S) -> AsyncIterator[str]:
@@ -120,6 +151,37 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     updates = UpdateManager(config, update_client, run=deps.run, bus=bus)
     install_lock = asyncio.Lock()
     calibrator = Calibrator(config.calibrate_script, deps.run_bg, bus)
+    wifi = deps.wifi or (FakeWifi() if config.fake_hw else Wifi(run_cmd))
+    portal = deps.portal or PortalWindow(
+        FakeProcess if config.fake_hw else spawn,
+        browser=config.portal_browser or ("chromium" if config.fake_hw else ""),
+        args=config.portal_args,
+        keyboard=config.portal_keyboard,
+        keyboard_cmd=config.portal_keyboard_cmd,
+    )
+    wifi_lock = asyncio.Lock()  # one change at a time; reads and scans are not held back
+
+    async def publish_wifi_status() -> dict:
+        status = asdict(await asyncio.to_thread(wifi.status))
+        bus.publish({"type": "wifi", "status": status})
+        return status
+
+    async def check_wifi() -> None:
+        while True:
+            try:
+                await publish_wifi_status()
+            except Exception:
+                log.exception("wifi check failed")
+            await asyncio.sleep(WIFI_CHECK_S)
+
+    async def apply_saved_country() -> None:
+        async with wifi_lock:
+            try:
+                await asyncio.to_thread(wifi.set_country, store.current.wifi_country)
+            except WifiError as e:
+                log.warning("could not set the wifi country: %s", e.code)
+            except Exception:
+                log.exception("could not set the wifi country")
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -128,6 +190,10 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
         updates.start_polling()  # the updater may have restarted us mid-install
         night_task = asyncio.create_task(night.run(), name="night")
         app.state.night_task = night_task
+        wifi_tasks = [asyncio.create_task(check_wifi(), name="wifi")]
+        app.state.wifi_task = wifi_tasks[0]
+        if not config.fake_hw:  # the radio forgets its country at every boot
+            wifi_tasks.append(asyncio.create_task(apply_saved_country(), name="wifi-country"))
         waker = None if config.fake_hw else TouchWaker(night.wake)
         if waker is not None:
             waker.start()
@@ -136,6 +202,14 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
         finally:
             if waker is not None:
                 waker.stop()
+            for wifi_task in wifi_tasks:
+                wifi_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await wifi_task
+            try:
+                await asyncio.to_thread(portal.close)
+            except Exception:
+                log.exception("could not close the portal window")
             night_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await night_task
@@ -164,6 +238,8 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     app.state.source = source
     app.state.updates = updates
     app.state.calibrator = calibrator
+    app.state.wifi = wifi
+    app.state.portal = portal
     app.state.settings_source = settings_source
     background: set[asyncio.Task] = set()  # strong refs so fire-and-forget tasks are not collected
 
@@ -281,6 +357,99 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     @app.post("/api/system/calibrate/cancel", status_code=204)
     async def calibrate_cancel() -> Response:
         await calibrator.cancel()
+        return Response(status_code=204)
+
+    @app.exception_handler(WifiError)
+    async def wifi_error(request: Request, exc: WifiError) -> JSONResponse:
+        return JSONResponse({"code": exc.code}, status_code=400)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError) -> Response:
+        # The default answer echoes the input, which for Wi-Fi includes the password.
+        if request.url.path.startswith("/api/wifi"):
+            return JSONResponse({"code": "invalid"}, status_code=400)
+        return await request_validation_exception_handler(request, exc)
+
+    def busy() -> JSONResponse:
+        return JSONResponse({"code": "busy"}, status_code=409)
+
+    def invalid() -> JSONResponse:
+        return JSONResponse({"code": "invalid"}, status_code=400)
+
+    # nmcli can take 45 s: every Wifi and portal call runs in a thread.
+    @app.get("/api/wifi")
+    async def wifi_get() -> dict:
+        status, saved = await asyncio.gather(asyncio.to_thread(wifi.status), asyncio.to_thread(wifi.saved))
+        return {"status": asdict(status), "saved": [asdict(s) for s in saved]}
+
+    @app.post("/api/wifi/scan")
+    async def wifi_scan() -> list[dict]:
+        return [asdict(n) for n in await asyncio.to_thread(wifi.scan)]
+
+    @app.post("/api/wifi/connect", response_model=None)
+    async def wifi_connect(body: ConnectBody) -> Response | dict:
+        # A second connect is refused, not queued: the user would not know which one won.
+        if wifi_lock.locked():
+            return busy()
+        async with wifi_lock:
+            e = body.enterprise
+            if e is not None:
+                await asyncio.to_thread(
+                    wifi.connect_enterprise, body.ssid, e.identity, e.password, e.eap, body.hidden
+                )
+            else:
+                await asyncio.to_thread(wifi.connect_psk, body.ssid, body.password, body.hidden)
+            return await publish_wifi_status()
+
+    @app.post("/api/wifi/{uuid}/activate", response_model=None)
+    async def wifi_activate(uuid: str) -> Response | dict:
+        if not _UUID.fullmatch(uuid):
+            return invalid()
+        if wifi_lock.locked():
+            return busy()
+        async with wifi_lock:
+            await asyncio.to_thread(wifi.activate, uuid)
+            return await publish_wifi_status()
+
+    @app.delete("/api/wifi/{uuid}", status_code=204, response_model=None)
+    async def wifi_forget(uuid: str) -> Response:
+        if not _UUID.fullmatch(uuid):
+            return invalid()
+        async with wifi_lock:
+            await asyncio.to_thread(wifi.forget, uuid)
+            await publish_wifi_status()
+        return Response(status_code=204)
+
+    @app.put("/api/wifi/{uuid}/priority", status_code=204, response_model=None)
+    async def wifi_priority(uuid: str, body: PriorityBody) -> Response:
+        if not _UUID.fullmatch(uuid):
+            return invalid()
+        async with wifi_lock:
+            await asyncio.to_thread(wifi.set_priority, uuid, body.priority)
+        return Response(status_code=204)
+
+    @app.put("/api/wifi/country", status_code=204)
+    async def wifi_country(body: CountryBody) -> Response:
+        async with wifi_lock:
+            await asyncio.to_thread(wifi.set_country, body.cc)  # not saved if it cannot be applied
+            settings = store.current.model_copy(update={"wifi_country": body.cc})
+            store.save(settings)
+            app.state.settings_source = "file"
+            bus.publish({"type": "settings", "settings": settings.model_dump(mode="json")})
+        return Response(status_code=204)
+
+    @app.post("/api/wifi/portal/open", status_code=204, response_model=None)
+    async def portal_open() -> Response:
+        try:
+            await asyncio.to_thread(portal.open)
+        except PortalError:
+            log.exception("could not open the portal window")
+            return JSONResponse({"code": "failed"}, status_code=500)
+        return Response(status_code=204)
+
+    @app.post("/api/wifi/portal/close", status_code=204)
+    async def portal_close() -> Response:
+        await asyncio.to_thread(portal.close)
         return Response(status_code=204)
 
     @app.get("/api/events")
