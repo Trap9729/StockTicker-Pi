@@ -22,21 +22,17 @@ Every task below follows the plan in `docs/superpowers/plans/2026-12-21-stocktic
 | 12 | Wi-Fi settings screen with the hotel login flow and the "Klar" bar |
 | 13 | In-app update check and install button, UI health handshake, touch calibration screen |
 | 14 | Root updater: Ed25519-signed releases, atomic switch, health wait, rollback (also after a power cut), release tooling |
+| 15 | Deployment (`deploy/`): installer, systemd units, sway/kiosk config, polkit, sudoers, key-only SSH drop-in (only when a valid key is found), README with a "Verifiera på Pi" checklist. Statically tested only: it has not been run on a Pi yet |
 
 Test counts at the last run on the PC:
-- backend: 438 passed, 3 skipped (the skipped tests need Linux)
+- backend (including deploy tests): 461 passed, 3 skipped (the skipped tests need Linux)
 - frontend: 121 passed
 - updater: 146 passed, 8 skipped (real symlink, FIFO and file-mode tests that only run on the Pi)
 - release tools: 14 passed
 
 ## In progress
 
-- **Task 15, deployment.** This covers `deploy/`: the installer, systemd units, sway/kiosk config, polkit, sudoers, the key-only SSH drop-in and the README. It is built, and the review found no way it could brick the Pi. A fix round was running when this note was written. It covers:
-  - no root writes in paths the app user owns;
-  - a stricter SSH key check, so a broken key cannot lock the owner out;
-  - a test that runs the polkit rule itself, not just its text.
-
-  If the fix commit is not on this branch yet, that round has not landed. Do not run `install.sh` on a Pi until Task 15 is marked done here.
+Nothing. Task 16 is next.
 
 ## Not done
 
