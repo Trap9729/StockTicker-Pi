@@ -51,6 +51,7 @@ class Saved:
     uuid: str
     priority: int
     active: bool
+    ssid: str | None = None  # None: could not be read. The profile name is often something else
 
 
 @dataclass
@@ -153,6 +154,25 @@ class Wifi:
         return sorted(best.values(), key=lambda n: (-n.signal, n.ssid))
 
     def saved(self) -> list[Saved]:
+        found, ask = [], True
+        for entry in self._profiles():
+            ssid = None
+            if ask:
+                try:
+                    ssid = self._ssid(entry.uuid)
+                except WifiError as e:
+                    ask = e.code != "timeout"  # NetworkManager hangs: do not wait once per profile
+                    log.warning("could not read the ssid of a saved network: %s", e.code)
+            found.append(replace(entry, ssid=ssid))
+        return found
+
+    def _ssid(self, uuid: str) -> str | None:
+        # -e no: the one value as it is, not escaped. Only the newline is not part of it.
+        out = self._call(["nmcli", "-e", "no", "-g", "802-11-wireless.ssid", "connection", "show", uuid])
+        return out.removesuffix("\n") or None
+
+    def _profiles(self) -> list[Saved]:
+        """The saved Wi-Fi profiles without their SSIDs: one nmcli call."""
         out = self._call(["nmcli", "-t", "-f", _SAVED_FIELDS, "connection", "show"])
         found = [
             Saved(name, uuid, _int(priority), active == "yes")
@@ -209,7 +229,7 @@ class Wifi:
 
     def _profile_ids(self) -> set[str] | None:
         try:
-            return {s.uuid for s in self.saved()}
+            return {s.uuid for s in self._profiles()}
         except WifiError as e:
             log.warning("could not list the saved networks: %s", e.code)
             return None
@@ -221,7 +241,7 @@ class Wifi:
         if before is None:
             return
         try:
-            for entry in self.saved():
+            for entry in self._profiles():
                 if entry.uuid not in before and not entry.active:
                     self.forget(entry.uuid)
         except WifiError as e:
@@ -279,7 +299,7 @@ class FakeWifi:
             Network("Hotel Guest", 54, "", False),
             Network("eduroam", 41, "WPA2 802.1X", False),
         ]
-        self._saved = [Saved("Hemma", "00000000-0000-4000-8000-000000000001", 0, True)]
+        self._saved = [Saved("Hemma", "00000000-0000-4000-8000-000000000001", 0, True, "Hemma")]
 
     def scan(self) -> list[Network]:
         return [replace(n) for n in self._networks]
@@ -296,15 +316,15 @@ class FakeWifi:
     def connect_psk(self, ssid: str, password: str | None, hidden: bool = False) -> None:
         if not any(n.ssid == ssid for n in self._networks):
             self._networks.append(Network(ssid, 50, "WPA2" if password else "", False))
-        if not any(s.name == ssid for s in self._saved):
-            self._saved.append(Saved(ssid, str(uuidlib.uuid4()), 0, False))
+        if not any(s.ssid == ssid for s in self._saved):
+            self._saved.append(Saved(ssid, str(uuidlib.uuid4()), 0, False, ssid))
         self._use(ssid)
 
     def connect_enterprise(self, ssid: str, identity: str, password: str, eap: Eap, hidden: bool = False) -> None:
         self.connect_psk(ssid, password, hidden)
 
     def activate(self, uuid: str) -> None:
-        self._use(self._find(uuid).name)
+        self._use(self._find(uuid).ssid)
 
     def forget(self, uuid: str) -> None:
         entry = self._find(uuid)
@@ -328,4 +348,4 @@ class FakeWifi:
         for n in self._networks:
             n.in_use = n.ssid == ssid
         for s in self._saved:
-            s.active = s.name == ssid
+            s.active = s.ssid == ssid

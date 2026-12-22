@@ -425,9 +425,11 @@ async def test_get_wifi_runs_off_the_event_loop(api, wifi):
     r = await api.get("/api/wifi")
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"status", "saved"}
+    assert set(body) == {"status", "saved", "portal_open"}
     assert set(body["status"]) == {"ssid", "signal", "ip", "connectivity"}
-    assert set(body["saved"][0]) == {"name", "uuid", "priority", "active"}
+    assert set(body["saved"][0]) == {"name", "uuid", "priority", "active", "ssid"}
+    assert body["saved"][0]["ssid"] == "Hemma"
+    assert body["portal_open"] is False
     assert wifi.threads and threading.get_ident() not in wifi.threads
 
 
@@ -593,3 +595,53 @@ async def test_fake_hw_does_not_apply_country_at_startup(app, wifi):
     async with app.router.lifespan_context(app):
         await asyncio.sleep(0.05)
     assert wifi.countries == []
+
+
+# --- SSID of saved profiles ------------------------------------------------------------------
+
+SSID_QUERY = ["nmcli", "-e", "no", "-g", "802-11-wireless.ssid", "connection", "show"]
+
+
+def test_saved_reads_the_ssid_of_each_wifi_profile():
+    listing = profile("preconfigured", UUID_A) + f"Wired:{UUID_B}:802-3-ethernet:0:no\n"
+    calls: list = []
+    found = Wifi(fake(calls, {SAVED_FIELDS: listing, f"connection show {UUID_A}": " Kafé: a\\b \n"})).saved()
+    # Spaces, ':' and '\' are part of the name; the profile name is something else.
+    assert found == [Saved("preconfigured", UUID_A, 0, False, " Kafé: a\\b ")]
+    assert calls[1:] == [([*SSID_QUERY, UUID_A], 20.0)]
+
+
+@pytest.mark.parametrize("reply", ["", "\n", err("Error: unknown connection", 10)])
+def test_saved_ssid_is_none_when_it_cannot_be_read(reply):
+    run = fake([], {SAVED_FIELDS: profile("Hemma", UUID_A), "connection show " + UUID_A: reply})
+    assert Wifi(run).saved() == [Saved("Hemma", UUID_A, 0, False, None)]
+
+
+def test_saved_stops_asking_for_ssids_after_a_timeout():
+    listing = profile("A", UUID_A) + profile("B", UUID_B)
+    calls: list = []
+    run = fake(calls, {SAVED_FIELDS: listing, "802-11-wireless.ssid": err("timeout", 124)})
+    assert [s.ssid for s in Wifi(run).saved()] == [None, None]
+    assert len(calls) == 2  # the list and one question, not one wait per profile
+
+
+def test_failed_connect_does_not_ask_for_ssids():
+    calls: list = []
+    saved = profile("Hemma", UUID_A)
+    with pytest.raises(WifiError):
+        Wifi(connecting(calls, saved, saved)).connect_psk("Nytt", "fel")
+    assert not any("802-11-wireless.ssid" in args for args, _ in calls)
+
+
+def test_fake_wifi_saved_profiles_have_ssids():
+    w = FakeWifi()
+    w.connect_psk("Hotel Guest", None)
+    assert {s.ssid for s in w.saved()} == {"Hemma", "Hotel Guest"}
+
+
+async def test_get_wifi_says_whether_the_portal_window_is_open(api):
+    assert (await api.get("/api/wifi")).json()["portal_open"] is False
+    await api.post("/api/wifi/portal/open")
+    assert (await api.get("/api/wifi")).json()["portal_open"] is True
+    await api.post("/api/wifi/portal/close")
+    assert (await api.get("/api/wifi")).json()["portal_open"] is False

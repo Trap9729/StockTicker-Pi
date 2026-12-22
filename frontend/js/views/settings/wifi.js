@@ -79,15 +79,23 @@ export function canConnect(form) {
   return form.security === "" || form.security === null || Boolean(form.password);
 }
 
-// The saved network that a search result can be connected with, or null. Matched on the name;
-// of several, the one NetworkManager would prefer.
+export const savedLabel = (entry) => entry.ssid ?? entry.name;
+
+// The saved network that a search result can be connected with, or null. Matched on the SSID (the
+// profile name only when that is unknown); of several, the one NetworkManager would prefer.
 export function savedProfile(saved, ssid) {
   if (!ssid) return null;
-  const matches = (saved ?? []).filter((s) => s.name === ssid);
+  const matches = (saved ?? []).filter((s) => savedLabel(s) === ssid);
   return matches.reduce((best, s) => (best && best.priority >= s.priority ? best : s), null);
 }
 
 export const countryList = (current) => (COUNTRIES.includes(current) ? [...COUNTRIES] : [...COUNTRIES, current]);
+
+// The strip under the header: what is going on, else what went wrong.
+export function statusStrip(busy, error) {
+  if (busy) return { kind: "busy", text: busy };
+  return error ? { kind: "error", text: error } : null;
+}
 
 // ---- view ---------------------------------------------------------------------------------
 
@@ -102,6 +110,19 @@ export function renderWifi(ctx) {
   let view = null; // the open page: { draw() } for the list, { sync() } for the connect form
 
   const redraw = () => view?.draw?.();
+
+  // Outside the scrolling body, so that it is seen wherever the user has scrolled to.
+  function addStrip(f) {
+    const node = h("p", "wifi-strip");
+    node.setAttribute("role", "status");
+    f.root.insertBefore(node, f.body);
+    return () => {
+      const strip = statusStrip(busy, error);
+      node.hidden = !strip;
+      node.className = `wifi-strip ${strip?.kind ?? ""}`;
+      node.textContent = strip?.text ?? "";
+    };
+  }
 
   async function load() {
     try {
@@ -146,6 +167,7 @@ export function renderWifi(ctx) {
       b.disabled = Boolean(busy);
       return b;
     };
+    const paintStrip = addStrip(f);
     const card = (title, ...nodes) => {
       const c = h("section", "card");
       c.append(h("h2", "", title), ...nodes);
@@ -225,7 +247,7 @@ export function renderWifi(ctx) {
     }
 
     function forget(entry) {
-      closeDialog = dialog(t("wifi.forgetConfirm", { name: entry.name }), [
+      closeDialog = dialog(t("wifi.forgetConfirm", { name: savedLabel(entry) }), [
         { label: t("search.cancel") },
         {
           label: t("wifi.forget"),
@@ -242,7 +264,7 @@ export function renderWifi(ctx) {
     function activate(entry) {
       return act(t("wifi.connecting"), async () => {
         ctx.wifi.set(await api("POST", `/api/wifi/${entry.uuid}/activate`));
-        showToast(t("wifi.connectedTo", { name: entry.name }));
+        showToast(t("wifi.connectedTo", { name: savedLabel(entry) }));
         saved = await ctx.wifi.refresh();
       });
     }
@@ -252,7 +274,11 @@ export function renderWifi(ctx) {
       const list = h("div", "slist");
       saved.forEach((entry, i) => {
         const row = h("div", "srow stockrow");
-        row.append(h("span", "grow stock-name", entry.name));
+        const names = h("span", "grow");
+        names.append(h("span", "stock-name", savedLabel(entry)));
+        // A profile called something else (made by the installer, or a copy "X 1").
+        if (entry.name !== savedLabel(entry)) names.append(h("span", "stock-sym", entry.name));
+        row.append(names);
         if (entry.active) row.append(h("span", "tagline ok", t("wifi.connected")));
         else row.append(button(t("wifi.connect"), "", () => activate(entry)));
         const up = iconButton("▲", t("wifi.priorityUp"), () => move(i, i - 1));
@@ -286,8 +312,7 @@ export function renderWifi(ctx) {
     function draw() {
       const top = f.body.scrollTop;
       const nodes = [];
-      if (busy) nodes.push(h("p", "update-progress", busy));
-      if (error) nodes.push(h("p", "error", error));
+      paintStrip();
       if (ctx.state.wifi?.connectivity === "portal") nodes.push(portalBanner());
       nodes.push(currentCard(), searchCard(), savedCard(), countryCard());
       f.body.replaceChildren(...nodes);
@@ -315,8 +340,7 @@ export function renderWifi(ctx) {
       actions: [connect],
       editable: false,
     });
-    const progress = h("p", "update-progress");
-    const problem = h("p", "error");
+    const paintStrip = addStrip(f);
 
     // type "search" for names: the keyboard must not capitalise the first letter.
     function field(type, label, key) {
@@ -374,7 +398,7 @@ export function renderWifi(ctx) {
     const box = h("div", "card limitform");
     box.append(ssid, identity, password, show, enterprise, eap);
     if (!form.hidden) ssid.remove();
-    f.body.append(progress, problem, box);
+    f.body.append(box);
 
     function wipe() {
       form.password = "";
@@ -408,8 +432,7 @@ export function renderWifi(ctx) {
         const open = form.security === "" && !form.enterprise;
         identity.hidden = eap.hidden = !form.enterprise;
         password.hidden = show.hidden = open;
-        progress.textContent = busy ?? "";
-        problem.textContent = error;
+        paintStrip();
         connect.disabled = Boolean(busy) || !canConnect(form);
         for (const node of box.querySelectorAll("input, button")) node.disabled = Boolean(busy);
       },

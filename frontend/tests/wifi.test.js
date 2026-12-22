@@ -4,7 +4,7 @@ import { LAYERS } from "../js/keyboard-logic.js";
 import { PORTAL_KEY, createPortalBar } from "../js/portal-bar.js";
 import { createWifiStore } from "../js/wifi-state.js";
 import {
-  canConnect, connectBody, connectivityText, countryList, errorCode, priorityChanges, savedProfile, signalBars,
+  canConnect, connectBody, connectivityText, countryList, errorCode, priorityChanges, savedLabel, savedProfile, signalBars, statusStrip,
   wifiErrorText, wifiIconState,
 } from "../js/views/settings/wifi.js";
 
@@ -204,17 +204,20 @@ test("portal bar: a failed open shows no bar and rejects", async () => {
 test("portal bar: a failed close keeps the bar so that Klar can be tapped again", async () => {
   const doc = fakeDoc();
   let fail = false;
-  const errors = [];
   const bar = createPortalBar({
-    api: async () => { if (fail) throw new Error("x"); }, onClosed: () => {}, onError: (e) => errors.push(e), doc,
-    storage: fakeStorage(),
+    api: async () => { if (fail) throw new Error("x"); }, onClosed: () => {}, doc, storage: fakeStorage(),
   });
   await bar.open();
   fail = true;
   await doneButton(doc).listeners.click();
   assert.equal(bars(doc).length, 1);
   assert.equal(doneButton(doc).disabled, false);
-  assert.equal(errors.length, 1);
+  // In the bar itself: a toast would be hidden under the login window.
+  const label = bars(doc)[0].children.find((n) => n.tag === "span");
+  assert.equal(label.textContent, "Kunde inte stänga inloggningssidan");
+  fail = false;
+  await doneButton(doc).listeners.click();
+  assert.equal(bars(doc).length, 0);
 });
 
 test("portal bar: comes back after a page reload while the window is open", () => {
@@ -249,4 +252,62 @@ test("savedProfile: a hidden or empty SSID matches nothing", () => {
   const list = [profile("")];
   assert.equal(savedProfile(list, ""), null);
   assert.equal(savedProfile(list, undefined), null);
+});
+
+test("savedProfile: matched by SSID, the profile name only when the SSID is unknown", () => {
+  const pi = profile("preconfigured", 0, { ssid: "Hemma" });
+  const copy = profile("Jobb 1", 0, { ssid: "Jobb" });
+  const unknown = profile("Gammalt", 0, { ssid: null });
+  const list = [pi, copy, unknown];
+  assert.equal(savedProfile(list, "Hemma"), pi);
+  assert.equal(savedProfile(list, "Jobb"), copy);
+  assert.equal(savedProfile(list, "Gammalt"), unknown);
+  assert.equal(savedProfile(list, "preconfigured"), null);
+});
+
+test("savedLabel shows the SSID, else the profile name", () => {
+  assert.equal(savedLabel({ name: "preconfigured", ssid: "Hemma" }), "Hemma");
+  assert.equal(savedLabel({ name: "Gammalt", ssid: null }), "Gammalt");
+});
+
+test("statusStrip: progress while busy, else the error, else nothing", () => {
+  assert.deepEqual(statusStrip("Ansluter…", ""), { kind: "busy", text: "Ansluter…" });
+  assert.deepEqual(statusStrip("Ansluter…", "Fel lösenord"), { kind: "busy", text: "Ansluter…" });
+  assert.deepEqual(statusStrip(null, "Fel lösenord"), { kind: "error", text: "Fel lösenord" });
+  assert.equal(statusStrip(null, ""), null);
+});
+
+const quietBar = (doc, storage = fakeStorage()) =>
+  createPortalBar({ api: async () => {}, onClosed: () => {}, doc, storage });
+
+test("portal bar: shown when the backend says the window is open, without the storage flag", () => {
+  const doc = fakeDoc();
+  const bar = quietBar(doc);
+  bar.watch()(false);
+  assert.equal(bars(doc).length, 0);
+  bar.watch()(true);
+  bar.watch()(true);
+  assert.equal(bars(doc).length, 1);
+});
+
+test("portal bar: an answer from before Klar does not bring the bar back", async () => {
+  const doc = fakeDoc();
+  const bar = quietBar(doc);
+  await bar.open();
+  const late = bar.watch();
+  await doneButton(doc).listeners.click();
+  late(true);
+  assert.equal(bars(doc).length, 0);
+});
+
+test("wifi store: passes portal_open on, and watches from before the request", async () => {
+  const log = [];
+  const store = createWifiStore({
+    state: () => ({}),
+    get: async () => { log.push("get"); return { status: status("Hemma"), saved: [], portal_open: true }; },
+    onChange: () => {},
+    watchPortal: () => { log.push("watch"); return (open) => log.push(`open=${open}`); },
+  });
+  await store.refresh();
+  assert.deepEqual(log, ["watch", "get", "open=true"]);
 });

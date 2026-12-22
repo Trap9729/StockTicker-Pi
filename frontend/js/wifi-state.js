@@ -1,7 +1,8 @@
 // The Wi-Fi status shared by the status bar and the settings screen, kept in state.wifi. It comes
 // from two places: the "wifi" SSE event and the answers to our own requests.
 
-export function createWifiStore({ state, get, onChange }) {
+// watchPortal() is called before a request and returns what takes the answer's `portal_open`.
+export function createWifiStore({ state, get, onChange, watchPortal }) {
   let seq = 0;
 
   function set(status) {
@@ -16,7 +17,9 @@ export function createWifiStore({ state, get, onChange }) {
     // that arrived meanwhile is newer than the one in the answer and wins.
     async refresh() {
       const before = seq;
+      const portal = watchPortal?.();
       const res = await get();
+      portal?.(res.portal_open);
       if (seq === before) set(res.status);
       return res.saved;
     },

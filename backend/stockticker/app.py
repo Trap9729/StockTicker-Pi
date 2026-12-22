@@ -445,7 +445,8 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     @app.get("/api/wifi")
     async def wifi_get() -> dict:
         status, saved = await asyncio.gather(asyncio.to_thread(wifi.status), asyncio.to_thread(wifi.saved))
-        return {"status": asdict(status), "saved": [asdict(s) for s in saved]}
+        # portal_open: a page that has just loaded must know whether to draw the "Klar" bar.
+        return {"status": asdict(status), "saved": [asdict(s) for s in saved], "portal_open": portal.is_open}
 
     @app.post("/api/wifi/scan")
     async def wifi_scan() -> list[dict]:

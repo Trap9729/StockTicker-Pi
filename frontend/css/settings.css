@@ -204,3 +204,9 @@
   font-size: 1.3rem;
 }
 .portal-bar .sbtn { min-width: 160px; min-height: 64px; font-size: 1.4rem; }
+
+/* Progress and errors on the Wi-Fi screen: fixed under the header. */
+.wifi-strip { flex: 0 0 auto; margin: 0; padding: 14px 20px; background: var(--surface-2); border-bottom: 1px solid var(--line-strong); font-size: 1.35rem; font-weight: 600; }
+.wifi-strip.busy { color: var(--accent); }
+.wifi-strip.error { color: var(--down); min-height: 0; }
+.wifi-strip[hidden] { display: none; }

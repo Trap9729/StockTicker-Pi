@@ -62,6 +62,7 @@ const wifiStore = createWifiStore({
     statusbar?.update();
     emitEvent({ type: "wifi", status }); // the Wi-Fi settings screen, when open
   },
+  watchPortal: () => portalBar.watch(),
 });
 
 function refreshWifi() {
@@ -72,7 +73,6 @@ function refreshWifi() {
 const portalBar = createPortalBar({
   api,
   onClosed: refreshWifi, // most likely logged in now: do not wait for the next periodic check
-  onError: () => showToast(t("wifi.portalFailed")),
 });
 
 const wifi = { refresh: () => wifiStore.refresh(), set: wifiStore.set, openPortal: () => portalBar.open() };

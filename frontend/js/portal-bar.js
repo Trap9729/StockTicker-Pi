@@ -6,8 +6,9 @@ import { t } from "./i18n.js";
 // Survives a page reload: the window stays open then, and "Klar" is the only way to close it.
 export const PORTAL_KEY = "stockticker.portalOpen";
 
-export function createPortalBar({ api, onClosed, onError, doc = document, storage = globalThis.sessionStorage }) {
+export function createPortalBar({ api, onClosed, doc = document, storage = globalThis.sessionStorage }) {
   let node = null;
+  let generation = 0; // bumped by open and "Klar": older knowledge about the window is void
 
   function show() {
     if (node) return;
@@ -21,13 +22,19 @@ export function createPortalBar({ api, onClosed, onError, doc = document, storag
     done.textContent = t("wifi.portalDone");
     done.addEventListener("click", async () => {
       done.disabled = true;
+      generation++;
+      label.textContent = t("wifi.portalHint");
+      label.className = "";
       try {
         await api("POST", "/api/wifi/portal/close"); // harmless when nothing is open
-      } catch (err) {
+      } catch {
         done.disabled = false;
-        onError(err);
+        // In the bar: anywhere else is under the login window.
+        label.textContent = t("wifi.portalFailed");
+        label.className = "error";
         return;
       }
+      generation++;
       storage.removeItem(PORTAL_KEY);
       node.remove();
       node = null;
@@ -39,11 +46,24 @@ export function createPortalBar({ api, onClosed, onError, doc = document, storag
 
   if (storage.getItem(PORTAL_KEY)) show();
 
+  function opened() {
+    storage.setItem(PORTAL_KEY, "1");
+    show();
+  }
+
   return {
     async open() {
       await api("POST", "/api/wifi/portal/open");
-      storage.setItem(PORTAL_KEY, "1");
-      show();
+      generation++;
+      opened();
+    },
+    // The backend knows whether the window is open, also after the kiosk browser restarted.
+    // Call before asking; give the answer to the returned function. It only ever shows the bar.
+    watch() {
+      const asked = generation;
+      return (open) => {
+        if (open && asked === generation) opened();
+      };
     },
   };
 }
