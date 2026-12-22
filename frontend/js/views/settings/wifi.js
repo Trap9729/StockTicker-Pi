@@ -79,6 +79,14 @@ export function canConnect(form) {
   return form.security === "" || form.security === null || Boolean(form.password);
 }
 
+// The saved network that a search result can be connected with, or null. Matched on the name;
+// of several, the one NetworkManager would prefer.
+export function savedProfile(saved, ssid) {
+  if (!ssid) return null;
+  const matches = (saved ?? []).filter((s) => s.name === ssid);
+  return matches.reduce((best, s) => (best && best.priority >= s.priority ? best : s), null);
+}
+
 export const countryList = (current) => (COUNTRIES.includes(current) ? [...COUNTRIES] : [...COUNTRIES, current]);
 
 // ---- view ---------------------------------------------------------------------------------
@@ -175,10 +183,15 @@ export function renderWifi(ctx) {
       row.append(wifiIcon({ kind: "bars", bars: signalBars(n.signal) }, "icon wifi-row"), h("span", "grow stock-name", n.ssid));
       if (n.ssid === ctx.state.wifi?.ssid) row.append(h("span", "tagline ok", t("wifi.connected")));
       if (n.security) row.append(lockIcon(t("wifi.locked")));
-      row.addEventListener("click", () => {
+      const askPassword = () =>
         showForm({ ssid: n.ssid, security: n.security, enterprise: n.security.includes("802.1X") });
-      });
-      return row;
+      const known = savedProfile(saved, n.ssid);
+      row.addEventListener("click", () => (known ? activate(known) : askPassword()));
+      if (!known || !n.security) return row;
+      const line = h("div", "line");
+      row.classList.add("grow");
+      line.append(row, button(t("wifi.changePassword"), "", askPassword));
+      return line;
     }
 
     function searchCard() {

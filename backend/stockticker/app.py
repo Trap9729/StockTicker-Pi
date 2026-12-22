@@ -145,6 +145,19 @@ class LocalOnly:
         await (self._refusal(scope) or self.app)(scope, receive, send_unframeable)
 
 
+class FreshStaticFiles(StaticFiles):
+    """The frontend, revalidated on every load (ETag / Last-Modified still answer 304).
+
+    Without this Chromium may reuse cached modules after an update: a mix of old and new files,
+    or old JavaScript reporting the new version healthy.
+    """
+
+    def file_response(self, *args, **kwargs) -> Response:
+        response = super().file_response(*args, **kwargs)  # a FileResponse or a 304
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 async def sse_stream(bus: EventBus, version: str, keepalive: float = SSE_KEEPALIVE_S) -> AsyncIterator[str]:
     """First event is `hello` with the backend version: the page reloads when it changed."""
     q = bus.subscribe()
@@ -513,5 +526,5 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
         )
 
     # Mounted last: Starlette matches in registration order, so /api/* routes win.
-    app.mount("/", StaticFiles(directory=config.static_dir, html=True), name="static")
+    app.mount("/", FreshStaticFiles(directory=config.static_dir, html=True), name="static")
     return app

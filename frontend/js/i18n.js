@@ -227,6 +227,7 @@ export const sv = {
   "wifi.enterprise": "Företagsnät",
   "wifi.identity": "Användarnamn",
   "wifi.connect": "Anslut",
+  "wifi.changePassword": "Byt lösenord",
   "wifi.connecting": "Ansluter…",
   "wifi.connectedTo": "Ansluten till {name}",
   "wifi.saved": "Sparade nätverk",

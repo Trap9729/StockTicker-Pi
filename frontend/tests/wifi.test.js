@@ -4,7 +4,7 @@ import { LAYERS } from "../js/keyboard-logic.js";
 import { PORTAL_KEY, createPortalBar } from "../js/portal-bar.js";
 import { createWifiStore } from "../js/wifi-state.js";
 import {
-  canConnect, connectBody, connectivityText, countryList, errorCode, priorityChanges, signalBars,
+  canConnect, connectBody, connectivityText, countryList, errorCode, priorityChanges, savedProfile, signalBars,
   wifiErrorText, wifiIconState,
 } from "../js/views/settings/wifi.js";
 
@@ -223,4 +223,30 @@ test("portal bar: comes back after a page reload while the window is open", () =
   storage.setItem(PORTAL_KEY, "1");
   createPortalBar({ api: async () => {}, onClosed: () => {}, onError: () => {}, doc, storage });
   assert.equal(bars(doc).length, 1);
+});
+
+const profile = (name, priority = 0, extra = {}) => ({ uuid: `${name}-${priority}`, name, priority, active: false, ...extra });
+
+test("savedProfile: the saved network with the same name", () => {
+  const list = [profile("Hemma"), profile("Kafé: Gäst")];
+  assert.equal(savedProfile(list, "Kafé: Gäst"), list[1]);
+});
+
+test("savedProfile: no match, names compare exactly", () => {
+  const list = [profile("Hemma")];
+  assert.equal(savedProfile(list, "hemma"), null);
+  assert.equal(savedProfile(list, "Hemma "), null);
+  assert.equal(savedProfile([], "Hemma"), null);
+  assert.equal(savedProfile(null, "Hemma"), null); // not loaded yet
+});
+
+test("savedProfile: of several with the name, the highest priority", () => {
+  const list = [profile("Jobb", -1), profile("Jobb", 5), profile("Jobb", 2), profile("Hemma", 9)];
+  assert.equal(savedProfile(list, "Jobb"), list[1]);
+});
+
+test("savedProfile: a hidden or empty SSID matches nothing", () => {
+  const list = [profile("")];
+  assert.equal(savedProfile(list, ""), null);
+  assert.equal(savedProfile(list, undefined), null);
 });
