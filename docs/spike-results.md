@@ -28,6 +28,8 @@ Pending (Pi).
 
 Pending (Pi).
 
+Antaget (PC) — verifiera på Pi: pekskärmen väcker skärmen via evdev (TouchWaker) även när HDMI-utgången är avstängd; Chromium behöver inte ta emot tryck när skärmen är av.
+
 ## Symlink switch under power loss
 
 Pending (Pi).

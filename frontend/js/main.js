@@ -1,9 +1,10 @@
 import { mergeAlerts, showAlerts } from "./alerts.js";
-import { getState, openEvents, reportUiHealthy } from "./api.js";
+import { api, getState, openEvents, reportUiHealthy } from "./api.js";
 import { emitEvent } from "./event-hub.js";
 import { t } from "./i18n.js";
 import { initKeyboard } from "./keyboard.js";
 import { isKioskHost } from "./keyboard-logic.js";
+import { createNightOverlay } from "./night-overlay.js";
 import { helloAction } from "./sync.js";
 import { showToast } from "./toast.js";
 import { renderBoard } from "./views/board.js";
@@ -38,6 +39,20 @@ function scheduleDraw() {
   }, 120);
 }
 
+const night = createNightOverlay({ wake: wakeDisplay });
+
+async function wakeDisplay() {
+  try {
+    await api("POST", "/api/display/wake");
+  } catch (err) {
+    console.warn("wake failed", err); // the overlay stays: tap again
+    return;
+  }
+  // Also covers a "night" event lost while the stream was down.
+  if (state) state.night = "day";
+  night.set("day");
+}
+
 function upsertSeries(s) {
   state.series = [...state.series.filter((x) => !(x.symbol === s.symbol && x.period === s.period)), s];
 }
@@ -46,6 +61,7 @@ function upsertSeries(s) {
 async function resync() {
   try {
     Object.assign(state, await getState());
+    night.set(state.night);
     scheduleDraw();
   } catch (err) {
     console.warn("resync failed", err);
@@ -84,6 +100,13 @@ function onEvent(ev) {
     case "settings":
       state.settings = ev.settings;
       settingsView?.rebase();
+      break;
+    case "night":
+      state.night = ev.state;
+      night.set(ev.state);
+      return;
+    case "clock":
+      state.time_synced = ev.synced;
       break;
     case "alert":
       state.alerts = mergeAlerts(state.alerts, [ev.alert]);
@@ -155,6 +178,7 @@ async function boot() {
     return;
   }
   applyRoute();
+  night.set(state.night);
   window.addEventListener("hashchange", applyRoute);
 
   const notice = { backup: "notice.settings.backup", defaults: "notice.settings.defaults" }[state.settings_source];

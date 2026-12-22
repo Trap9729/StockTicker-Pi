@@ -1,0 +1,131 @@
+"""Night mode: when it is night, and what that does to the screen.
+
+State "day" | "dim" (the page draws a dark overlay) | "off" (the HDMI output is powered off).
+A touch calls wake(), which holds "day" for WAKE_SECONDS. Unsynced clock: always "day".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from .alerts import AlertEngine
+from .display import Display
+from .events import EventBus
+from .settings import Night, Settings
+
+log = logging.getLogger(__name__)
+
+WAKE_SECONDS = 300
+EVALUATE_SECONDS = 30
+
+NightState = Literal["day", "dim", "off"]
+_WEEKEND_EVENINGS = (4, 5)  # Friday, Saturday
+
+
+def in_night(night: Night, local: datetime) -> bool:
+    """`local` is wall-clock time in the user's timezone, without tzinfo.
+
+    Every time belongs to the night of an *evening date* (today from 12:00, else yesterday),
+    and that evening's weekday decides which window applies.
+    """
+    evening = local.date() if local.hour >= 12 else local.date() - timedelta(days=1)
+    window = night.weekend if evening.weekday() in _WEEKEND_EVENINGS else night.weekday
+    if window.start == window.end:
+        return False
+    start_t = datetime.strptime(window.start, "%H:%M").time()
+    end_t = datetime.strptime(window.end, "%H:%M").time()
+    next_day = evening + timedelta(days=1)
+    start = datetime.combine(evening if start_t.hour >= 12 else next_day, start_t)
+    return start <= local < datetime.combine(next_day, end_t)
+
+
+class NightController:
+    def __init__(
+        self,
+        get_settings: Callable[[], Settings],
+        display: Display,
+        alerts: AlertEngine,
+        synced: Callable[[], Awaitable[bool]],
+        bus: EventBus,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.get_settings = get_settings
+        self.display = display
+        self.alerts = alerts
+        self.synced = synced
+        self.bus = bus
+        self.clock = clock
+        self.state: NightState = "day"
+        self._wake_until = 0.0
+        self._synced_last: bool | None = None
+        self._powered: bool | None = None  # unknown at startup: the first evaluate sets it
+        self._power_failed = False
+        self._power_lock = asyncio.Lock()
+        self._tasks: set[asyncio.Task] = set()
+
+    async def run(self) -> None:
+        while True:
+            try:
+                await self.evaluate()
+            except Exception:
+                log.exception("night mode evaluation failed")
+            await asyncio.sleep(EVALUATE_SECONDS)
+
+    async def evaluate(self) -> None:
+        synced = await self.synced()
+        if synced != self._synced_last:
+            self._synced_last = synced
+            self.bus.publish({"type": "clock", "synced": synced})  # the status bar's "Tiden ej synkad"
+        self._set_state(self._wanted(synced))
+        await self._apply_power()
+
+    def wake(self) -> None:
+        """A touch. Call on the event-loop thread; never blocks."""
+        self._wake_until = self.clock() + WAKE_SECONDS
+        self._set_state("day")
+        # Always: an "off" may still be in flight, and then _powered does not show it yet.
+        task = asyncio.create_task(self._apply_power())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def close(self) -> None:
+        """Wait for power commands started by wake()."""
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    def _wanted(self, synced: bool) -> NightState:
+        settings = self.get_settings()
+        if not synced or not settings.night.enabled:
+            return "day"
+        now = self.clock()
+        # The upper bound ignores a wake left over from before the clock was stepped back.
+        if now < self._wake_until <= now + WAKE_SECONDS:
+            return "day"
+        local = datetime.fromtimestamp(now, ZoneInfo(settings.timezone)).replace(tzinfo=None)
+        return settings.night.action if in_night(settings.night, local) else "day"
+
+    def _set_state(self, state: NightState) -> None:
+        if state == self.state:
+            return
+        self.state = state
+        self.bus.publish({"type": "night", "state": state})
+        if state == "day":
+            self.alerts.release_night_queue()
+
+    async def _apply_power(self) -> None:
+        # The lock keeps a slow "off" from landing after a later "on"; the state is read inside it.
+        async with self._power_lock:
+            want = self.state != "off"
+            if want == self._powered:
+                return
+            if await asyncio.to_thread(self.display.set_power, want):
+                self._powered = want
+                self._power_failed = False
+            elif not self._power_failed:  # retried every evaluate: log once
+                self._power_failed = True
+                log.warning("could not turn the display %s", "on" if want else "off")

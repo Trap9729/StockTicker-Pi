@@ -143,6 +143,12 @@
 .update-result { font-size: 1.4rem; font-weight: 600; margin: 8px 0; }
 .update-progress { font-size: 1.3rem; color: var(--accent); margin: 8px 0; min-height: 1.4em; }
 .update-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; margin: 8px 0; padding: 12px; border-radius: 12px; background: var(--surface-2); font: inherit; font-size: 1.05rem; touch-action: pan-y; }
+.card h3 { margin: 16px 0 8px; font-size: 1.15rem; font-weight: 600; }
+.card .segmented { margin-top: 12px; }
+.card .line + .line { margin-top: 12px; }
+.time-row .time-label { min-width: 72px; }
+.time-row .step-val { min-width: 48px; }
+.zone-list { display: flex; flex-wrap: wrap; gap: 8px; max-height: 40vh; overflow-y: auto; touch-action: pan-y; }
 .about { display: grid; grid-template-columns: max-content 1fr; gap: 8px 24px; margin: 0; }
 .about dt { color: var(--text-2); }
 .about dd { margin: 0; overflow-wrap: anywhere; }

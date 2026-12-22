@@ -7,6 +7,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from typing import Literal
 
 import httpx
@@ -17,8 +18,11 @@ from pydantic import BaseModel
 
 from .alerts import AlertEngine
 from .cache import QuoteCache
+from .clock import time_synced as ntp_synced
 from .config import Config
+from .display import Display, FakeDisplay, SwayDisplay, TouchWaker
 from .events import EventBus
+from .night import NightController
 from .poller import Poller
 from .proc import CmdResult, run_cmd
 from .quotes.fake import FakeSource
@@ -45,14 +49,15 @@ class VersionBody(BaseModel):
 class Deps:
     """Injectable collaborators; None means "build the production default in create_app".
 
-    Later tasks wire the real night controller and time-sync check (night_state/time_synced),
-    a Wi-Fi runner, a display, ...; until then the defaults are "always day" and "synced".
+    night_state defaults to the night controller's state; time_synced to timedatectl (always
+    True with fake hardware). Later tasks add a Wi-Fi runner, ...
     """
 
     source: QuoteSource | None = None
     clock: Callable[[], float] = time.time
     night_state: Callable[[], str] | None = None  # "day" | "dim" | "off"
     time_synced: Callable[[], Awaitable[bool]] | None = None
+    display: Display | None = None
     update_client: httpx.AsyncClient | None = None  # GitHub API client (tests inject a MockTransport)
     run: Callable[[list[str]], CmdResult] = run_cmd  # external commands (systemctl, ...)
     run_bg: BgFactory = default_run_bg  # long-running child processes (calibration)
@@ -92,12 +97,12 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
             http_client = httpx.AsyncClient(timeout=15.0)
         update_client = http_client
 
-    night_state = deps.night_state or (lambda: "day")
-
     async def _always_synced() -> bool:
         return True
 
-    time_synced = deps.time_synced or _always_synced
+    time_synced = deps.time_synced or (_always_synced if config.fake_hw else partial(ntp_synced, deps.run))
+    display = deps.display or (FakeDisplay() if config.fake_hw else SwayDisplay(config.sway_output, run=deps.run))
+    night_state = deps.night_state or (lambda: night.state)  # `night` is built below, after the alerts
 
     bus = EventBus()
     store = SettingsStore(config.settings_path)
@@ -109,6 +114,7 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     cache = QuoteCache(config.cache_path)
     cache.load()
     alerts = AlertEngine(store, bus, is_night=lambda: night_state() != "day", clock=deps.clock)
+    night = NightController(lambda: store.current, display, alerts, time_synced, bus, clock=deps.clock)
     poller = Poller(source, lambda: store.current, cache, bus, alerts.on_quote, clock=deps.clock)
 
     updates = UpdateManager(config, update_client, run=deps.run, bus=bus)
@@ -120,9 +126,20 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
         task = asyncio.create_task(poller.run(), name="poller")
         app.state.poller_task = task
         updates.start_polling()  # the updater may have restarted us mid-install
+        night_task = asyncio.create_task(night.run(), name="night")
+        app.state.night_task = night_task
+        waker = None if config.fake_hw else TouchWaker(night.wake)
+        if waker is not None:
+            waker.start()
         try:
             yield
         finally:
+            if waker is not None:
+                waker.stop()
+            night_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await night_task
+            await night.close()
             await updates.stop()
             await calibrator.cancel()
             task.cancel()
@@ -142,6 +159,7 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     app.state.store = store
     app.state.cache = cache
     app.state.alerts = alerts
+    app.state.night = night
     app.state.poller = poller
     app.state.source = source
     app.state.updates = updates
@@ -206,6 +224,11 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     @app.post("/api/alerts/{alert_id}/ack", status_code=204)
     async def ack(alert_id: str) -> Response:
         alerts.ack(alert_id)
+        return Response(status_code=204)
+
+    @app.post("/api/display/wake", status_code=204)
+    async def display_wake() -> Response:
+        night.wake()
         return Response(status_code=204)
 
     @app.get("/api/update/check")

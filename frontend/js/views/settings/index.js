@@ -88,7 +88,7 @@ export function renderSettings(root, state) {
     const screen = route.screen ?? "home";
     if (screen === "stocks" || screen === "rows") lastList = `#/settings/${screen}`;
     // Screens that edit settings get a fresh working copy of whatever is live right now.
-    const ctx = { state, go, editor: ["stocks", "rows", "display", "stock"].includes(screen) ? createEditor(state) : null };
+    const ctx = { state, go, editor: ["stocks", "rows", "display", "stock", "system"].includes(screen) ? createEditor(state) : null };
     switch (screen) {
       case "stocks":
         current = renderStocks(ctx);
@@ -121,7 +121,10 @@ export function renderSettings(root, state) {
     show,
     // state.settings changed (SSE): sync the open screen's working copy, redraw if it adopted new settings.
     rebase() {
-      if (current?.editor?.rebase() && lastRoute) show(lastRoute);
+      if (!current?.editor?.rebase() || !lastRoute) return;
+      // A screen that can redraw in place does (a rebuild would close an open calibration).
+      if (current.redraw) current.redraw();
+      else show(lastRoute);
     },
     destroy() {
       current?.destroy();

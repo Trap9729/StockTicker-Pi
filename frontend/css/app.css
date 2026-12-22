@@ -61,3 +61,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
   z-index: 30;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* Night mode: above everything, and it takes every touch. */
+.night-overlay { position: fixed; inset: 0; z-index: 100; touch-action: none; }
+.night-dim { background: rgba(0,0,0,.75); }
+.night-off { background: #000; }
+.night-leaving { background: transparent; }
