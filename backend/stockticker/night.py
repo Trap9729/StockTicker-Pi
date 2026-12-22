@@ -7,10 +7,11 @@ A touch calls wake(), which holds "day" for WAKE_SECONDS. Unsynced clock: always
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -31,18 +32,21 @@ _WEEKEND_EVENINGS = (4, 5)  # Friday, Saturday
 def in_night(night: Night, local: datetime) -> bool:
     """`local` is wall-clock time in the user's timezone, without tzinfo.
 
-    Every time belongs to the night of an *evening date* (today from 12:00, else yesterday),
-    and that evening's weekday decides which window applies.
+    Each *evening date* has one window, and that evening's weekday decides which setting it
+    uses. It starts that day (a start from 12:00) or the next one, and ends at the first `end`
+    after its start, so it may still be running two dates later.
     """
-    evening = local.date() if local.hour >= 12 else local.date() - timedelta(days=1)
+    return any(_in_window_of(night, local.date() - timedelta(days=n), local) for n in range(3))
+
+
+def _in_window_of(night: Night, evening: date, local: datetime) -> bool:
     window = night.weekend if evening.weekday() in _WEEKEND_EVENINGS else night.weekday
-    if window.start == window.end:
-        return False
-    start_t = datetime.strptime(window.start, "%H:%M").time()
-    end_t = datetime.strptime(window.end, "%H:%M").time()
-    next_day = evening + timedelta(days=1)
-    start = datetime.combine(evening if start_t.hour >= 12 else next_day, start_t)
-    return start <= local < datetime.combine(next_day, end_t)
+    start_t = datetime.strptime(window.start, "%H:%M")
+    end_t = datetime.strptime(window.end, "%H:%M")
+    duration = (end_t - start_t) % timedelta(days=1)  # zero when start == end: never night
+    day = evening if start_t.hour >= 12 else evening + timedelta(days=1)
+    start = datetime.combine(day, start_t.time())
+    return start <= local < start + duration
 
 
 class NightController:
@@ -70,12 +74,23 @@ class NightController:
         self._tasks: set[asyncio.Task] = set()
 
     async def run(self) -> None:
-        while True:
-            try:
-                await self.evaluate()
-            except Exception:
-                log.exception("night mode evaluation failed")
-            await asyncio.sleep(EVALUATE_SECONDS)
+        """Evaluate every EVALUATE_SECONDS, and at once when the settings are saved."""
+        events = self.bus.subscribe()  # before the first round: a save during it is not missed
+        try:
+            while True:
+                try:
+                    await self.evaluate()
+                except Exception:
+                    log.exception("night mode evaluation failed")
+                await self._next_round(events)
+        finally:
+            self.bus.unsubscribe(events)
+
+    async def _next_round(self, events: asyncio.Queue[dict]) -> None:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(EVALUATE_SECONDS):
+                while (await events.get())["type"] != "settings":
+                    pass
 
     async def evaluate(self) -> None:
         synced = await self.synced()

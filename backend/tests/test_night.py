@@ -59,6 +59,41 @@ def test_equal_start_end_never():
     assert not in_night(n, at("2026-12-23T08:00"))
 
 
+def same(start, end):
+    return Night(enabled=True, weekday=W(start=start, end=end), weekend=W(start=start, end=end))
+
+
+def test_an_end_after_noon_is_not_cut_off():
+    n = same("22:00", "13:00")
+    assert in_night(n, at("2026-12-23T12:30"))
+    assert not in_night(n, at("2026-12-23T13:00"))
+    assert not in_night(n, at("2026-12-23T21:59"))
+
+
+def test_an_evening_end_after_the_start_ends_the_same_evening():
+    n = same("22:00", "23:00")
+    assert in_night(n, at("2026-12-22T22:30"))
+    assert not in_night(n, at("2026-12-22T23:00"))
+    assert not in_night(n, at("2026-12-23T11:00"))
+
+
+def test_end_before_a_morning_start_is_a_23_hour_night():
+    n = same("07:00", "06:00")
+    assert in_night(n, at("2026-12-22T10:00"))
+    assert in_night(n, at("2026-12-23T05:00"))  # still the window that began Tuesday 07:00
+    assert not in_night(n, at("2026-12-23T06:00"))
+    assert not in_night(n, at("2026-12-23T06:59"))
+    assert in_night(n, at("2026-12-23T07:00"))
+
+
+def test_weekend_to_weekday_boundary():
+    assert not in_night(N, at("2026-12-27T00:00"))  # Sat 26th evening: weekend, from 01:00
+    assert in_night(N, at("2026-12-27T08:00"))
+    assert not in_night(N, at("2026-12-27T22:59"))
+    assert in_night(N, at("2026-12-27T23:00"))  # Sun 27th evening: weekday
+    assert not in_night(N, at("2026-12-28T08:00"))
+
+
 # ---- controller ---------------------------------------------------------------------
 
 TZ = ZoneInfo("Europe/Stockholm")
@@ -248,6 +283,28 @@ async def test_run_survives_a_failing_evaluate(tmp_path, monkeypatch):
     assert len(seen) >= 2
 
 
+async def until(condition):
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.001)
+
+
+async def test_saved_settings_apply_without_waiting_for_the_next_round(tmp_path):
+    rig = Rig(tmp_path, enabled=False)
+    task = asyncio.create_task(rig.night.run())
+    try:
+        await until(lambda: rig.display.calls == [True])  # the first round is done
+        rig.settings = Settings(night=N)
+        rig.bus.publish({"type": "settings", "settings": {}})
+        await until(lambda: rig.display.calls == [True, False])
+        assert rig.night.state == "off"
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert rig.bus._subscribers == [rig.q]  # the loop unsubscribed
+
+
 # ---- app wiring ---------------------------------------------------------------------
 
 
@@ -267,6 +324,15 @@ async def test_wake_endpoint_and_state_follow_the_controller(config):
         assert (await c.get("/api/state")).json()["night"] == "day"
         assert app.state.alerts.is_night() is False
     await app.state.night.close()
+
+
+async def test_put_settings_applies_night_mode_at_once(config):
+    app = create_app(config, deps=Deps(source=FakeSource(seed=1), clock=lambda: epoch("2026-12-22T23:30")))
+    async with app.router.lifespan_context(app), client_for(app) as c:
+        await until(lambda: app.state.night.display.calls == [True])
+        body = Settings(night=N.model_copy(update={"action": "dim"})).model_dump(mode="json")
+        assert (await c.put("/api/settings", json=body)).status_code == 200
+        await until(lambda: app.state.night.state == "dim")
 
 
 async def test_fake_hw_uses_fake_display_and_is_always_synced(config):
