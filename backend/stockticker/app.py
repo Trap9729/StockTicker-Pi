@@ -18,6 +18,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .alerts import AlertEngine
 from .cache import QuoteCache
@@ -28,7 +30,7 @@ from .events import EventBus
 from .night import NightController
 from .poller import Poller
 from .portal import FakeProcess, PortalError, PortalWindow, spawn
-from .proc import CmdResult, run_cmd
+from .proc import CmdResult, run_c_locale
 from .quotes.fake import FakeSource
 from .quotes.model import QuoteSource, SourceError
 from .quotes.yahoo import YahooSource
@@ -46,6 +48,8 @@ ERR_NOT_AVAILABLE = "Ingen ny version att installera"
 SSE_KEEPALIVE_S = 15.0
 WIFI_CHECK_S = 60.0
 _UUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_HOST = r"(\[[0-9a-fA-F:]+\]|[^\s:/@\[\]]+)(:\d+)?"  # host[:port]; group 1 is the name
+_SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
 class VersionBody(BaseModel):
@@ -88,10 +92,57 @@ class Deps:
     time_synced: Callable[[], Awaitable[bool]] | None = None
     display: Display | None = None
     update_client: httpx.AsyncClient | None = None  # GitHub API client (tests inject a MockTransport)
-    run: Callable[[list[str]], CmdResult] = run_cmd  # external commands (systemctl, ...)
+    run: Callable[[list[str]], CmdResult] = run_c_locale  # external commands (systemctl, ...)
     run_bg: BgFactory = default_run_bg  # long-running child processes (calibration)
     wifi: Wifi | FakeWifi | None = None
     portal: PortalWindow | None = None
+
+
+class LocalOnly:
+    """There is no login, and the captive-portal window shows pages we do not trust.
+
+    - Host must be one of ours: a hotel's DNS can point its own name at 127.0.0.1 (rebinding)
+      and would then be same-origin with the app.
+    - A change needs our own Origin (or none): a POST without a body is sent cross-site
+      without asking first.
+    - No page may put ours in a frame.
+
+    Plain ASGI, so that the event stream passes through untouched.
+    """
+
+    def __init__(self, app: ASGIApp, allowed_hosts: tuple[str, ...]) -> None:
+        self.app = app
+        self.allowed = frozenset(allowed_hosts)
+
+    def _ours(self, value: str, prefix: str = "") -> bool:
+        m = re.fullmatch(re.escape(prefix) + _HOST, value)
+        return m is not None and m.group(1).lower() in self.allowed
+
+    def _refusal(self, scope: Scope) -> JSONResponse | None:
+        headers = Headers(scope=scope)
+        if not self._ours(headers.get("host", "")):
+            return JSONResponse({"code": "bad_host"}, status_code=400)
+        if scope["method"] not in _SAFE_METHODS:
+            origin = headers.get("origin")
+            if headers.get("sec-fetch-site") == "cross-site" or (
+                origin is not None and not self._ours(origin, "http://")
+            ):
+                return JSONResponse({"code": "forbidden"}, status_code=403)
+        return None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_unframeable(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+                headers["X-Frame-Options"] = "DENY"
+            await send(message)
+
+        await (self._refusal(scope) or self.app)(scope, receive, send_unframeable)
 
 
 async def sse_stream(bus: EventBus, version: str, keepalive: float = SSE_KEEPALIVE_S) -> AsyncIterator[str]:
@@ -151,7 +202,7 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
     updates = UpdateManager(config, update_client, run=deps.run, bus=bus)
     install_lock = asyncio.Lock()
     calibrator = Calibrator(config.calibrate_script, deps.run_bg, bus)
-    wifi = deps.wifi or (FakeWifi() if config.fake_hw else Wifi(run_cmd))
+    wifi = deps.wifi or (FakeWifi() if config.fake_hw else Wifi(run_c_locale))
     portal = deps.portal or PortalWindow(
         FakeProcess if config.fake_hw else spawn,
         browser=config.portal_browser or ("chromium" if config.fake_hw else ""),
@@ -227,6 +278,7 @@ def create_app(config: Config, *, deps: Deps | None = None) -> FastAPI:
                 await http_client.aclose()
 
     app = FastAPI(title="StockTicker", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.add_middleware(LocalOnly, allowed_hosts=config.allowed_hosts)
     app.state.config = config
     app.state.deps = deps
     app.state.bus = bus

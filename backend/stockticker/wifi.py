@@ -3,8 +3,8 @@
 nmcli gets an argument list, never a shell string. Passwords never go into logs or exceptions:
 an error carries only a code, never nmcli's output.
 
-nmcli must speak English here (the error texts and "yes"/"portal" are matched), so the app's
-unit has to run with an English or C.UTF-8 locale.
+nmcli must speak English and UTF-8 here (the error texts and "yes"/"portal" are matched), so
+`run` has to set the locale: `proc.run_c_locale`.
 """
 
 from __future__ import annotations
@@ -21,6 +21,8 @@ from .proc import CmdResult
 log = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT_S = 45.0
+# nmcli gives up by itself before run_cmd kills it at CONNECT_TIMEOUT_S.
+_CONNECT = ["nmcli", "--wait", "40"]
 CMD_TIMEOUT_S = 20.0
 
 ErrorCode = Literal["wrong_password", "not_found", "timeout", "no_permission", "failed"]
@@ -30,7 +32,7 @@ Eap = Literal["peap", "ttls"]
 _PHASE2 = {"peap": "mschapv2", "ttls": "pap"}
 _WIFI_TYPE = "802-11-wireless"
 _SCAN_FIELDS = "IN-USE,SSID,SIGNAL,SECURITY"
-_SAVED_FIELDS = "NAME,UUID,TYPE,AUTOCONNECT-PRIORITY,ACTIVE,TIMESTAMP"
+_SAVED_FIELDS = "NAME,UUID,TYPE,AUTOCONNECT-PRIORITY,ACTIVE"
 # "802-1x.<property>: invalid" is a mistake in the command, not a rejected login.
 _AUTH_8021X = re.compile(r"802-1x(?!\.[a-z])|802\.1x supplicant", re.IGNORECASE)
 
@@ -151,17 +153,13 @@ class Wifi:
         return sorted(best.values(), key=lambda n: (-n.signal, n.ssid))
 
     def saved(self) -> list[Saved]:
-        return [entry for entry, _ in self._profiles()]
-
-    def _profiles(self) -> list[tuple[Saved, bool]]:
-        """Saved Wi-Fi profiles, each with "has connected at some time"."""
         out = self._call(["nmcli", "-t", "-f", _SAVED_FIELDS, "connection", "show"])
         found = [
-            (Saved(name, uuid, _int(priority), active == "yes"), timestamp != "0")
-            for name, uuid, kind, priority, active, timestamp in _rows(out, 6)
+            Saved(name, uuid, _int(priority), active == "yes")
+            for name, uuid, kind, priority, active in _rows(out, 5)
             if kind == _WIFI_TYPE
         ]
-        return sorted(found, key=lambda p: (-p[0].priority, p[0].name.casefold()))
+        return sorted(found, key=lambda s: (-s.priority, s.name.casefold()))
 
     def status(self) -> WifiStatus:
         """Never raises for a failing nmcli: unknown parts are None / "unknown"."""
@@ -197,25 +195,34 @@ class Wifi:
 
     def connect_psk(self, ssid: str, password: str | None, hidden: bool = False) -> None:
         _check_passable(ssid, password or "")
-        args = ["nmcli", "device", "wifi", "connect", ssid]
+        args = [*_CONNECT, "device", "wifi", "connect", ssid]
         if password:
             args += ["password", password]
         if hidden:
             args += ["hidden", "yes"]
+        before = self._profile_ids()
         try:
             self._call(args, CONNECT_TIMEOUT_S)
-        except WifiError as e:
-            if e.code not in ("not_found", "no_permission"):  # those two create no profile
-                self._drop_unused(ssid)
+        except WifiError:
+            self._drop_new(before)
             raise
 
-    def _drop_unused(self, ssid: str) -> None:
-        """nmcli keeps the profile of a failed first connect. It would show up as a saved
-        network and be retried with the wrong password, so remove it. A profile that has
-        connected before is kept."""
+    def _profile_ids(self) -> set[str] | None:
         try:
-            for entry, has_connected in self._profiles():
-                if entry.name == ssid and not has_connected and not entry.active:
+            return {s.uuid for s in self.saved()}
+        except WifiError as e:
+            log.warning("could not list the saved networks: %s", e.code)
+            return None
+
+    def _drop_new(self, before: set[str] | None) -> None:
+        """nmcli keeps the profile of a failed first connect. It would show up as a saved
+        network and be retried with the wrong password, so remove what this attempt added.
+        Nothing that existed before is touched; without that list, nothing at all."""
+        if before is None:
+            return
+        try:
+            for entry in self.saved():
+                if entry.uuid not in before and not entry.active:
                     self.forget(entry.uuid)
         except WifiError as e:
             log.warning("could not remove the profile of a failed connection: %s", e.code)
@@ -246,16 +253,9 @@ class Wifi:
             except WifiError as e:
                 log.warning("could not remove the profile of a failed connection: %s", e.code)
             raise
-        # The new login works: older profiles for this network would only compete with it.
-        try:
-            for entry in self.saved():
-                if entry.name == ssid and entry.uuid != new:
-                    self.forget(entry.uuid)
-        except WifiError as e:
-            log.warning("could not remove an older profile: %s", e.code)
 
     def activate(self, uuid: str) -> None:
-        self._call(["nmcli", "connection", "up", "uuid", uuid], CONNECT_TIMEOUT_S)
+        self._call([*_CONNECT, "connection", "up", "uuid", uuid], CONNECT_TIMEOUT_S)
 
     def forget(self, uuid: str) -> None:
         self._call(["nmcli", "connection", "delete", "uuid", uuid])

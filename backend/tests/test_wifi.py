@@ -30,7 +30,7 @@ SECRET = "Hotell Gäst: hunter2"
 UUID_A = "11111111-1111-1111-1111-111111111111"
 UUID_B = "22222222-2222-2222-2222-222222222222"
 
-SAVED_FIELDS = "NAME,UUID,TYPE,AUTOCONNECT-PRIORITY,ACTIVE,TIMESTAMP"
+SAVED_FIELDS = "NAME,UUID,TYPE,AUTOCONNECT-PRIORITY,ACTIVE"
 
 
 def fake(calls: list, replies: dict[str, object] | None = None):
@@ -54,6 +54,34 @@ def err(stderr: str, returncode: int = 4) -> CmdResult:
 
 def fails(stderr: str, returncode: int = 4):
     return lambda args, timeout: err(stderr, returncode)
+
+
+def connect_call(calls: list) -> tuple[list[str], float]:
+    return next(c for c in calls if "connect" in c[0])
+
+
+def deleted(calls: list) -> list[str]:
+    return [args[-1] for args, _ in calls if "delete" in args]
+
+
+def profile(name: str, uuid: str, active: str = "no") -> str:
+    return f"{name}:{uuid}:802-11-wireless:0:{active}\n"
+
+
+def connecting(calls: list, before: str, after: str, failure: str = "Secrets were required"):
+    """A `run` whose connect fails, and whose profile list is `after` from then on."""
+    state = {"tried": False}
+
+    def run(args: list[str], timeout: float) -> CmdResult:
+        calls.append((list(args), timeout))
+        if "connect" in args or "up" in args:
+            state["tried"] = True
+            return err(failure)
+        if SAVED_FIELDS in args:
+            return CmdResult(0, after if state["tried"] else before, "")
+        return CmdResult(0, "", "")
+
+    return run
 
 
 # --- parsing ---------------------------------------------------------------------------------
@@ -125,9 +153,9 @@ def test_scan_failure_raises():
 def test_saved_keeps_wifi_only_highest_priority_first():
     out = "\n".join(
         [
-            f"Hemma:{UUID_A}:802-11-wireless:0:no:1700000000",
-            f"Wired connection 1:{UUID_B}:802-3-ethernet:0:yes:1700000000",
-            f"Jobbet\\: 5G:{UUID_B}:802-11-wireless:10:yes:0",
+            f"Hemma:{UUID_A}:802-11-wireless:0:no",
+            f"Wired connection 1:{UUID_B}:802-3-ethernet:0:yes",
+            f"Jobbet\\: 5G:{UUID_B}:802-11-wireless:10:yes",
         ]
     )
     calls: list = []
@@ -172,21 +200,22 @@ def test_status_never_raises_when_nmcli_fails():
 def test_connect_passes_args_as_list_with_specials():
     calls: list = []
     Wifi(fake(calls)).connect_psk('Hotel "Gäst" 5G', "p@ss:w;rd\\ 😀")
-    assert calls[0][0][:4] == ["nmcli", "device", "wifi", "connect"]
-    assert 'Hotel "Gäst" 5G' in calls[0][0] and "p@ss:w;rd\\ 😀" in calls[0][0]
-    assert calls[0][1] == 45.0
+    args, timeout = connect_call(calls)
+    assert args[:6] == ["nmcli", "--wait", "40", "device", "wifi", "connect"]
+    assert 'Hotel "Gäst" 5G' in args and "p@ss:w;rd\\ 😀" in args
+    assert timeout == 45.0
 
 
 def test_open_network_has_no_password_argument():
     calls: list = []
     Wifi(fake(calls)).connect_psk("Öppet", None)
-    assert calls[0][0] == ["nmcli", "device", "wifi", "connect", "Öppet"]
+    assert connect_call(calls)[0] == ["nmcli", "--wait", "40", "device", "wifi", "connect", "Öppet"]
 
 
 def test_hidden_adds_flag():
     calls: list = []
     Wifi(fake(calls)).connect_psk("Dolt", "lösenord1", hidden=True)
-    assert calls[0][0] == ["nmcli", "device", "wifi", "connect", "Dolt", "password", "lösenord1", "hidden", "yes"]
+    assert connect_call(calls)[0][5:] == ["connect", "Dolt", "password", "lösenord1", "hidden", "yes"]
 
 
 def test_wrong_password_maps():
@@ -211,20 +240,44 @@ def test_unpassable_text_fails_without_running_anything(bad):
     assert e.value.code == "failed" and calls == []
 
 
-def test_failed_connect_removes_only_the_never_used_profile_of_that_ssid():
-    saved = "\n".join(
-        [
-            f"Hotell:{UUID_A}:802-11-wireless:0:no:0",
-            f"Hotell:{UUID_B}:802-11-wireless:0:no:1700000000",  # worked before: keep
-            f"Annat:33333333-3333-3333-3333-333333333333:802-11-wireless:0:no:0",
-        ]
-    )
+def test_failed_connect_keeps_a_saved_profile_of_the_same_name():
     calls: list = []
-    run = fake(calls, {"wifi connect": err("Secrets were required"), SAVED_FIELDS: saved})
+    saved = profile("Hotell", UUID_A)
+    with pytest.raises(WifiError) as e:
+        Wifi(connecting(calls, saved, saved)).connect_psk("Hotell", "fel")
+    assert e.value.code == "wrong_password" and deleted(calls) == []
+
+
+@pytest.mark.parametrize("failure", ["Secrets were required", "Error: Timeout expired (40 seconds)"])
+def test_failed_connect_removes_the_profile_it_created(failure):
+    calls: list = []
+    before = profile("X", UUID_A)
+    after = before + profile("X 1", UUID_B)  # nmcli's name for a second profile of an SSID
     with pytest.raises(WifiError):
-        Wifi(run).connect_psk("Hotell", "fel")
-    deletes = [c[0] for c in calls if "delete" in c[0]]
-    assert deletes == [["nmcli", "connection", "delete", "uuid", UUID_A]]
+        Wifi(connecting(calls, before, after, failure)).connect_psk("X", "fel")
+    assert deleted(calls) == [UUID_B]
+
+
+def test_failed_connect_keeps_a_new_profile_that_is_active():
+    calls: list = []
+    with pytest.raises(WifiError):
+        Wifi(connecting(calls, "", profile("X", UUID_B, "yes"))).connect_psk("X", "fel")
+    assert deleted(calls) == []
+
+
+def test_nothing_is_removed_when_the_snapshot_failed():
+    calls: list = []
+    listings = iter([err("boom"), CmdResult(0, profile("X", UUID_A), "")])
+
+    def run(args: list[str], timeout: float) -> CmdResult:
+        calls.append((list(args), timeout))
+        if SAVED_FIELDS in args:
+            return next(listings)
+        return err("Secrets were required") if "connect" in args else CmdResult(0, "", "")
+
+    with pytest.raises(WifiError) as e:
+        Wifi(run).connect_psk("X", "fel")
+    assert e.value.code == "wrong_password" and deleted(calls) == []
 
 
 def test_enterprise_peap_args():
@@ -239,7 +292,7 @@ def test_enterprise_peap_args():
     assert pairs["802-1x.eap"] == "peap" and pairs["802-1x.phase2-auth"] == "mschapv2"
     assert pairs["802-1x.identity"] == "anna@uni.se" and pairs["802-1x.password"] == "p: å"
     assert "802-11-wireless.hidden" not in pairs
-    up = ["nmcli", "connection", "up", "uuid", pairs["connection.uuid"]]
+    up = ["nmcli", "--wait", "40", "connection", "up", "uuid", pairs["connection.uuid"]]
     assert (up, 45.0) in calls
 
 
@@ -252,12 +305,10 @@ def test_enterprise_ttls_uses_pap_and_hidden():
     assert add[add.index("802-11-wireless.hidden") + 1] == "yes"
 
 
-def test_enterprise_success_replaces_older_profile_of_same_name():
+def test_enterprise_success_removes_no_saved_profile():
     calls: list = []
-    Wifi(fake(calls, {SAVED_FIELDS: f"eduroam:{UUID_A}:802-11-wireless:0:no:1700000000\n"})).connect_enterprise(
-        "eduroam", "a", "b", "peap"
-    )
-    assert calls[-1][0] == ["nmcli", "connection", "delete", "uuid", UUID_A]
+    Wifi(fake(calls, {SAVED_FIELDS: profile("eduroam", UUID_A)})).connect_enterprise("eduroam", "a", "b", "peap")
+    assert deleted(calls) == []
 
 
 def test_enterprise_failure_removes_the_profile_it_added():
@@ -278,7 +329,7 @@ def test_saved_profile_commands():
     w.forget(UUID_A)
     w.set_priority(UUID_A, -5)
     assert calls == [
-        (["nmcli", "connection", "up", "uuid", UUID_A], 45.0),
+        (["nmcli", "--wait", "40", "connection", "up", "uuid", UUID_A], 45.0),
         (["nmcli", "connection", "delete", "uuid", UUID_A], 20.0),
         (["nmcli", "connection", "modify", "uuid", UUID_A, "connection.autoconnect-priority", "-5"], 20.0),
     ]
@@ -366,7 +417,7 @@ def app(config, wifi):
 @pytest.fixture
 async def api(app):
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as c:
         yield c
 
 

@@ -118,7 +118,7 @@ async def api(config, tmp_path):
 
     cfg = replace(config, calibrate_script=script)
     app = create_app(cfg, deps=Deps(source=FakeSource(seed=1), run_bg=run_bg))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
         yield c
         await app.state.calibrator.cancel()
 

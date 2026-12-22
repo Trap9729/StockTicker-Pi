@@ -17,6 +17,8 @@ PORTAL_ARGS = (
 )
 PORTAL_KEYBOARD_CMD = ("wvkbd-mobintl",)
 
+ALLOWED_HOSTS = ("127.0.0.1", "localhost")
+
 
 @dataclass(frozen=True)
 class Config:
@@ -33,6 +35,7 @@ class Config:
     portal_args: tuple[str, ...] = PORTAL_ARGS
     portal_keyboard: bool = True
     portal_keyboard_cmd: tuple[str, ...] = PORTAL_KEYBOARD_CMD
+    allowed_hosts: tuple[str, ...] = ALLOWED_HOSTS  # Host names the API answers to, any port
 
     @property
     def settings_path(self) -> Path:
@@ -56,6 +59,11 @@ def _command(env: Mapping[str, str], key: str, default: tuple[str, ...]) -> tupl
     return tuple(shlex.split(env.get(key, ""))) or default
 
 
+def _hosts(text: str) -> tuple[str, ...]:
+    """Comma separated host names, without ports."""
+    return tuple(h.strip().lower() for h in text.split(",") if h.strip()) or ALLOWED_HOSTS
+
+
 def load_config(env: Mapping[str, str] = os.environ) -> Config:
     version = (REPO_ROOT / "VERSION").read_text("utf-8").strip()
     return Config(
@@ -71,6 +79,7 @@ def load_config(env: Mapping[str, str] = os.environ) -> Config:
         portal_args=_command(env, "STOCKTICKER_PORTAL_ARGS", PORTAL_ARGS),
         portal_keyboard=env.get("STOCKTICKER_PORTAL_KEYBOARD", "1") != "0",
         portal_keyboard_cmd=_command(env, "STOCKTICKER_PORTAL_KEYBOARD_CMD", PORTAL_KEYBOARD_CMD),
+        allowed_hosts=_hosts(env.get("STOCKTICKER_ALLOWED_HOSTS", "")),
         calibrate_script=Path(
             env.get("STOCKTICKER_CALIBRATE", "/opt/stockticker/deploy/touch-calibrate.py")
         ),

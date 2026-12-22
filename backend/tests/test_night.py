@@ -404,7 +404,7 @@ async def test_saved_settings_apply_without_waiting_for_the_next_round(tmp_path)
 
 
 def client_for(app):
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1")
 
 
 async def test_wake_endpoint_and_state_follow_the_controller(config):

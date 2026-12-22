@@ -28,7 +28,7 @@ def app(config):
 @pytest.fixture
 async def api(app):
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as c:
         yield c
 
 
@@ -117,7 +117,7 @@ async def test_search_error_502(config):
     source = FakeSource(seed=1)
     source.fail_next = SourceError("boom")
     app = create_app(config, deps=Deps(source=source))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
         r = await c.get("/api/search", params={"q": "tele"})
     assert r.status_code == 502
     assert r.json() == {"error": "Ingen kontakt med Yahoo"}
@@ -135,7 +135,7 @@ async def test_series_error_502(config):
     source = FakeSource(seed=1)
     source.fail_next = SourceError("boom")
     app = create_app(config, deps=Deps(source=source))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
         r = await c.get("/api/series/AAPL", params={"period": "1y"})
     assert r.status_code == 502
 
@@ -169,7 +169,7 @@ async def test_night_and_time_hooks(config):
         return False
 
     app = create_app(config, deps=Deps(night_state=lambda: "dim", time_synced=synced))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
         s = (await c.get("/api/state")).json()
     assert s["night"] == "dim" and s["time_synced"] is False
     assert app.state.alerts.is_night() is True
@@ -178,14 +178,14 @@ async def test_night_and_time_hooks(config):
 async def test_corrupt_settings_reports_defaults(config):
     config.settings_path.write_bytes(b"{ garbage")
     app = create_app(config, deps=Deps(source=FakeSource(seed=1)))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
         assert (await c.get("/api/state")).json()["settings_source"] == "defaults"
 
 
 async def test_put_settings_resets_settings_source_to_file(config):
     config.settings_path.write_bytes(b"{ garbage")
     app = create_app(config, deps=Deps(source=FakeSource(seed=1)))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
         assert (await c.get("/api/state")).json()["settings_source"] == "defaults"
         assert (await c.put("/api/settings", json=_settings_body())).status_code == 200
         assert (await c.get("/api/state")).json()["settings_source"] == "file"

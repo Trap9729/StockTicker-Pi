@@ -241,7 +241,7 @@ def make_api(config):
             return CmdResult(0, "", "")
 
         app = create_app(cfg, deps=Deps(source=FakeSource(seed=1), update_client=_client(handler), run=run or fake_run))
-        c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+        c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1")
         return c, calls
 
     return factory
@@ -357,7 +357,7 @@ async def test_concurrent_installs_serialised(config):
         orig(version)
 
     app.state.updates.request_install = counting
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
         rs = await asyncio.gather(*(c.post("/api/update/install", json={"version": "0.2.0"}) for _ in range(2)))
         await app.state.updates.stop()
     assert sorted(r.status_code for r in rs) == [202, 409]
