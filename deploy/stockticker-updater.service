@@ -1,5 +1,5 @@
-# StockTicker updater: installs the release the app asked for in
-# /data/update/request.json (download, signature check, build, atomic switch,
+# StockTicker updater: installs the version the app asked for in
+# /data/update/request.json (download main from GitHub, build, atomic switch,
 # health check, rollback). See updater/stockticker_updater/main.py.
 #
 # Installed by deploy/install.sh to /etc/systemd/system/. Started ONLY by the
@@ -7,7 +7,7 @@
 # user stockticker by the polkit rule 50-stockticker.rules); no [Install].
 #
 # The updater itself lives on the read-only root (/opt/stockticker-updater) and
-# runs with the system python3 + apt python3-cryptography, so a broken app
+# runs with the system python3 (standard library only), so a broken app
 # release can never break the code that has to roll it back.
 
 [Unit]

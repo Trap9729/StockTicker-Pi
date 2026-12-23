@@ -1,4 +1,4 @@
-// "Uppdatering": check GitHub for a newer signed release, install it, follow the updater's progress.
+// "Uppdatering": check GitHub for a newer version on main, install it, follow the updater's progress.
 // The install itself runs in a separate root-owned service; this screen only asks and reports.
 
 import { api } from "../../api.js";
@@ -44,15 +44,13 @@ export function renderUpdate(ctx) {
   const current = ctx.state.version;
   const info = h("p", "hint", t("update.current", { version: current }));
   const result = h("p", "update-result");
-  const notes = h("pre", "update-notes"); // release notes are plain text: textContent only, never HTML
   const progress = h("p", "update-progress");
   const error = h("p", "error");
   const checkBtn = btn(t("update.check"), "", check);
   const installBtn = btn("", "primary", install);
   installBtn.hidden = true;
-  notes.hidden = true;
   const card = h("div", "card");
-  card.append(info, result, notes, progress, error, h("div", "button-row"));
+  card.append(info, result, progress, error, h("div", "button-row"));
   card.lastChild.append(checkBtn, installBtn);
   f.body.append(card);
 
@@ -71,7 +69,6 @@ export function renderUpdate(ctx) {
     error.textContent = "";
     result.textContent = t("update.checking");
     installBtn.hidden = true;
-    notes.hidden = true;
     offered = null;
     checkBtn.disabled = true;
     try {
@@ -82,8 +79,6 @@ export function renderUpdate(ctx) {
       } else if (r.available) {
         offered = r.latest;
         result.textContent = t("update.available", { latest: r.latest, current: r.current });
-        notes.textContent = r.notes || "";
-        notes.hidden = !r.notes;
         installBtn.textContent = t("update.install", { version: r.latest });
         installBtn.hidden = false;
       } else {

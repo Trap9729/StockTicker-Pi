@@ -1,7 +1,7 @@
-"""Update check against GitHub releases, install request and status relay.
+"""Update check against the VERSION file on GitHub's main branch, install request, status relay.
 
 The install itself is done by a separate root-owned updater service. This module only
-(1) asks GitHub for the latest release, (2) drops request.json and starts that service, and
+(1) asks GitHub which version main holds, (2) drops request.json and starts that service, and
 (3) relays the updater's status.json to the UI. It also reports UI health to the updater.
 """
 
@@ -14,7 +14,6 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 
 import httpx
 
@@ -34,42 +33,36 @@ TERMINAL_STATES = frozenset({"idle", "done", "failed", "rolled_back"})
 POLL_INTERVAL_S = 2.0
 UNIT = "stockticker-updater.service"
 
-_SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+BRANCH = "main"
+
+_SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)", re.ASCII)
 
 
 class InstallError(Exception):
     """The updater could not be started."""
 
 
-def parse_version(tag: str) -> tuple[int, int, int] | None:
-    m = _SEMVER.match(tag or "")
+def parse_version(version: str) -> tuple[int, int, int] | None:
+    m = _SEMVER.fullmatch(version or "")
     return (int(m[1]), int(m[2]), int(m[3])) if m else None
 
 
-@dataclass
-class Release:
-    version: str  # without the leading "v"
-    notes: str
-    published_at: str
+async def latest_version(client: httpx.AsyncClient, repo: str) -> str | None:
+    """VERSION on the main branch; None when the file is missing or is not X.Y.Z.
 
-
-async def latest_release(client: httpx.AsyncClient, repo: str) -> Release | None:
-    """Latest published, non-prerelease release; None when there is none or its tag is not semver.
-
+    Through the API: raw.githubusercontent.com may serve a copy that is some minutes old.
     Network errors and non-404 error statuses raise httpx.HTTPError for the caller to report.
     """
     r = await client.get(
-        f"https://api.github.com/repos/{repo}/releases/latest",
-        headers={"Accept": "application/vnd.github+json"},
+        f"https://api.github.com/repos/{repo}/contents/VERSION",
+        params={"ref": BRANCH},
+        headers={"Accept": "application/vnd.github.raw+json"},
     )
     if r.status_code == 404:
         return None
     r.raise_for_status()
-    data = r.json()
-    tag = str(data.get("tag_name") or "")
-    if parse_version(tag) is None:
-        return None
-    return Release(tag.removeprefix("v"), str(data.get("body") or ""), str(data.get("published_at") or ""))
+    version = r.text.strip()
+    return version if parse_version(version) else None
 
 
 class UpdateManager:
@@ -95,14 +88,12 @@ class UpdateManager:
         if not cfg.repo:
             return {"available": False, "error": ERR_NO_REPO}
         try:
-            release = await latest_release(self._client, cfg.repo)
-        except (httpx.HTTPError, ValueError):  # ValueError: a body that is not JSON
+            latest = await latest_version(self._client, cfg.repo)
+        except httpx.HTTPError:
             return {"available": False, "error": ERR_NO_GITHUB}
         current = parse_version(cfg.version)
-        if release is None or current is None:
-            return {"current": cfg.version, "latest": release.version if release else None, "available": False, "notes": ""}
-        available = parse_version(release.version) > current
-        return {"current": cfg.version, "latest": release.version, "available": available, "notes": release.notes}
+        available = latest is not None and current is not None and parse_version(latest) > current
+        return {"current": cfg.version, "latest": latest, "available": available}
 
     def request_install(self, version: str) -> None:
         """Blocking (writes files, runs systemctl): call it via asyncio.to_thread.

@@ -2,7 +2,7 @@ import json
 import os
 
 import pytest
-from conftest import keypair, make_tarball
+from conftest import make_tarball
 
 from stockticker_updater import main, status
 from stockticker_updater.layout import exclusive_lock
@@ -187,25 +187,23 @@ def test_failed_rollback_keeps_pending_for_boot(env, monkeypatch):
     assert env.layout.read_pending() is None
 
 
-def test_bad_signature_changes_nothing(env, states):
+def test_a_download_that_is_not_an_archive_changes_nothing(env, states):
     _device(env)
-    _, other_sign = keypair()
-    tar = make_tarball("0.3.0")
-    env.publish("0.3.0", tar=tar, sig=other_sign(tar))
+    env.publish("0.3.0")
+    env.files = {url: data[:200] for url, data in env.files.items()}  # truncated
     env.request("0.3.0", "r1")
     assert main.install(env.cfg, env.deps()) == 1
     assert env.layout.active_version() == "0.2.0"
     assert env.release_names() == ["0.1.0", "0.2.0"]
-    assert env.status() == {"state": "failed", "version": "0.3.0", "message": "Signaturen stämmer inte", "request_id": "r1"}
     assert [s[0] for s in states] == ["downloading", "verifying", "failed"]
     assert env.restarts() == 0
 
 
-def test_download_error_mid_way(env):
+def test_download_error(env):
     _device(env)
     env.publish("0.3.0")
     env.request("0.3.0", "r1")
-    env.http_errors[next(u for u in env.files if u.endswith(".sig"))] = ConnectionResetError("reset")
+    env.http_errors[next(iter(env.files))] = ConnectionResetError("reset")
     assert main.install(env.cfg, env.deps()) == 1
     assert env.layout.active_version() == "0.2.0"
     assert env.release_names() == ["0.1.0", "0.2.0"]
@@ -579,16 +577,12 @@ def test_load_config_prefers_process_env(tmp_path):
     assert cfg.repo == "" and str(cfg.app_root).replace("\\", "/") == "/data/app"
 
 
-def test_real_deps_read_key_and_deploy_level(tmp_path):
-    key = tmp_path / "release-key.pub"
+def test_real_deps_read_deploy_level(tmp_path):
     level = tmp_path / "deploy-level"
-    cfg = main.Config(key_file=key, deploy_level_file=level)
-    d = main.real_deps(cfg)
-    assert d.pubkey_b64 == "" and d.deploy_level == 0  # missing files: verify fails, level 0 is the safe side
-    key.write_text("QUJD\n")
+    cfg = main.Config(deploy_level_file=level)
+    assert main.real_deps(cfg).deploy_level == 0  # missing file: level 0 is the safe side
     level.write_text("2\n")
-    d = main.real_deps(cfg)
-    assert d.pubkey_b64 == "QUJD" and d.deploy_level == 2
+    assert main.real_deps(cfg).deploy_level == 2
     level.write_text("garbage")
     assert main.real_deps(cfg).deploy_level == 0
 

@@ -3,7 +3,7 @@ import os
 import tarfile
 
 import pytest
-from conftest import make_tarball
+from conftest import as_archive, make_tarball
 
 from stockticker_updater import release
 from stockticker_updater.release import BuildError, PackageError
@@ -35,28 +35,48 @@ def test_is_newer():
 
 # --- fetch ------------------------------------------------------------------------------------
 
-def test_fetch_uses_release_asset_urls():
+def test_fetch_downloads_the_main_branch():
     got = []
-
-    def http_get(url):
-        got.append(url)
-        return b"T" if url.endswith(".tar.gz") else b"S"
-
-    assert release.fetch("o/r", "1.2.3", http_get) == (b"T", b"S")
-    assert got == [
-        "https://github.com/o/r/releases/download/v1.2.3/stockticker-1.2.3.tar.gz",
-        "https://github.com/o/r/releases/download/v1.2.3/stockticker-1.2.3.tar.gz.sig",
-    ]
+    assert release.fetch("o/r", lambda url: got.append(url) or b"T") == b"T"
+    assert got == ["https://github.com/o/r/archive/refs/heads/main.tar.gz"]
 
 
-@pytest.mark.parametrize("repo,version", [("", "1.2.3"), ("o/r/x", "1.2.3"), ("o/r?x=1", "1.2.3"),
-                                          ("o/r", "../1.2.3"), ("o/r", "1.2")])
-def test_fetch_validates_inputs_before_any_request(repo, version):
+@pytest.mark.parametrize("repo", ["", "o", "o/r/x", "o/r?x=1", "o/.."])
+def test_fetch_validates_the_repo_before_any_request(repo):
     def http_get(url):
         raise AssertionError("must not be called")
 
     with pytest.raises(ValueError):
-        release.fetch(repo, version, http_get)
+        release.fetch(repo, http_get)
+
+
+# --- repack -----------------------------------------------------------------------------------
+
+def test_repack_keeps_only_the_app(tmp_path):
+    long_name = "backend/" + "d" * 90 + "/" + "f" * 90 + ".py"  # needs a pax header
+    release.unpack(release.repack(as_archive(make_tarball("0.3.0", extra=[(long_name, b"x")]))), tmp_path / "d")
+    assert {p.name for p in (tmp_path / "d").iterdir()} == release.EXPECTED_TOP
+    assert (tmp_path / "d" / "VERSION").read_text() == "0.3.0\n"
+    assert (tmp_path / "d" / long_name).read_bytes() == b"x"
+    if os.name != "nt":
+        assert os.stat(tmp_path / "d" / "frontend" / "run.sh").st_mode & 0o111
+
+
+@pytest.mark.parametrize("extra", [
+    [("backend/../../evil", b"x")],
+    [("backend/link", None, tarfile.SYMTYPE, "/etc/passwd")],
+    [("VERSION", b"0.3.0\n")],
+])
+def test_repack_does_not_hide_bad_members_from_the_checks(extra):
+    with pytest.raises(PackageError):
+        release.peek_manifest(release.repack(as_archive(make_tarball(extra=extra))))
+
+
+def test_repack_rejects_garbage_and_several_roots():
+    with pytest.raises(PackageError):
+        release.repack(b"not a tarball")
+    with pytest.raises(PackageError):
+        release.repack(make_tarball())
 
 
 # --- unpack -----------------------------------------------------------------------------------

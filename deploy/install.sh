@@ -55,9 +55,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
 SRC_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 readonly SRC_ROOT
-# Public half of the release signing key (tools/release/keygen.py). Missing
-# until the owner has created it: then app updates stay off (see install_keys).
-KEY_SRC="$SCRIPT_DIR/release-key.pub"
 
 DRY_RUN=0
 ASSUME_YES=0
@@ -245,7 +242,7 @@ install_packages() {
     local -a pkgs=(
         sway "$chromium" wvkbd
         network-manager polkitd iw
-        python3-venv python3-cryptography
+        python3-venv
         curl rsync parted e2fsprogs util-linux
         dbus-user-session fonts-dejavu-core zram-tools
     )
@@ -643,18 +640,9 @@ install_updater() {
     run python3 -m compileall -q "$UPDATER_DIR/stockticker_updater"
 }
 
-install_keys() {
-    log "Release key and deploy level ($ETC_DIR)"
+install_deploy_level() {
+    log "Deploy level ($ETC_DIR)"
     run install -d -m 0755 -o root -g root "$ETC_DIR"
-    if [[ -f "$KEY_SRC" ]]; then
-        run install -m 0644 -o root -g root "$KEY_SRC" "$ETC_DIR/release-key.pub"
-    else
-        # The updater then refuses every download (no key = no valid signature);
-        # install-local below does not need it.
-        warn "deploy/release-key.pub saknas: Uppdateringar via appen är avstängda tills release-nyckeln finns.
-             When the owner has created it (tools/release/keygen.py) and committed the public key:
-             overlay off, git pull, re-run install.sh, overlay on (deploy/README.md)."
-    fi
     printf '%s\n' "$DEPLOY_LEVEL" | write_file "$ETC_DIR/deploy-level" 0644 root:root
 }
 
@@ -984,7 +972,7 @@ main() {
     setup_data_dirs
     setup_env_file
     install_updater
-    install_keys
+    install_deploy_level
     install_deploy_files
     install_units
     install_system_config

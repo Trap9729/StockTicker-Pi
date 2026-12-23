@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import io
 import json
 import os
@@ -12,8 +11,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from stockticker_updater import layout as layout_mod
 from stockticker_updater.fsutil import atomic_write_bytes
@@ -61,12 +58,6 @@ def link_ops():
     return None if SYMLINKS else FileLinkOps()
 
 
-def keypair():
-    priv = Ed25519PrivateKey.generate()
-    raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    return base64.b64encode(raw).decode("ascii"), priv.sign
-
-
 def _add(tf: tarfile.TarFile, name: str, data: bytes | None = None, *, kind: bytes = tarfile.REGTYPE,
          linkname: str = "", mode: int = 0o644) -> None:
     info = tarfile.TarInfo(name)
@@ -86,7 +77,7 @@ def _add(tf: tarfile.TarFile, name: str, data: bytes | None = None, *, kind: byt
 
 def make_tarball(version: str = "0.3.0", deploy_level: int = 1, *, version_file: str | None = None,
                  extra: list[tuple] | None = None, skip: set[str] = frozenset()) -> bytes:
-    """A release tarball shaped like make_release.py produces. `extra` adds (name, data, kind, linkname)."""
+    """The app's files at the top level, as release.repack() produces. `extra` adds (name, data, kind, linkname)."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         entries = [
@@ -107,8 +98,22 @@ def make_tarball(version: str = "0.3.0", deploy_level: int = 1, *, version_file:
             _add(tf, "frontend/index.html", b"<!doctype html>")
             _add(tf, "frontend/run.sh", b"#!/bin/sh\n", mode=0o755)
         for item in extra or []:
-            name, data, kind, linkname = (tuple(item) + (None, tarfile.REGTYPE, ""))[:4]
+            name, data, kind, linkname = (tuple(item) + (tarfile.REGTYPE, "")[len(item) - 2:])
             _add(tf, name, data, kind=kind, linkname=linkname)
+    return buf.getvalue()
+
+
+def as_archive(tar: bytes, root: str = "StockTicker-Pi-main") -> bytes:
+    """`tar` the way GitHub serves a branch: under one directory, next to the rest of the repo."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=io.BytesIO(tar)) as src, tarfile.open(
+            fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": "0" * 40}) as dst:
+        _add(dst, root, kind=tarfile.DIRTYPE)
+        _add(dst, f"{root}/README.md", b"x")
+        _add(dst, f"{root}/deploy/install.sh", b"x")
+        for m in src.getmembers():
+            data = src.extractfile(m).read() if m.isreg() else None
+            _add(dst, f"{root}/{m.name}", data, kind=m.type, linkname=m.linkname, mode=m.mode)
     return buf.getvalue()
 
 
@@ -126,8 +131,6 @@ class Env:
 
     root: Path
     cfg: Config
-    pub: str
-    sign: object
     clock: FakeClock = field(default_factory=FakeClock)
     calls: list = field(default_factory=list)
     cwds: list = field(default_factory=list)  # (args, cwd) for every run()
@@ -208,7 +211,7 @@ class Env:
     def deps(self, deploy_level: int = 1) -> Deps:
         return Deps(
             http_get=self.http_get, run=self.run, sleep=self.sleep, clock=self.clock,
-            pubkey_b64=self.pub, deploy_level=deploy_level, wall_clock=lambda: 1_766_000_000.0,
+            deploy_level=deploy_level, wall_clock=lambda: 1_766_000_000.0,
             links=link_ops(),
         )
 
@@ -224,12 +227,10 @@ class Env:
     def set_current(self, version: str) -> None:
         self.layout._links.replace(self.layout.current, f"releases/{version}")
 
-    def publish(self, version: str = "0.3.0", tar: bytes | None = None, sig: bytes | None = None, **kw) -> bytes:
+    def publish(self, version: str = "0.3.0", tar: bytes | None = None, **kw) -> None:
+        """Make `version` what the main branch holds."""
         tar = tar if tar is not None else make_tarball(version, **kw)
-        base = f"https://github.com/{REPO}/releases/download/v{version}/stockticker-{version}.tar.gz"
-        self.files[base] = tar
-        self.files[base + ".sig"] = sig if sig is not None else self.sign(tar)
-        return tar
+        self.files[f"https://github.com/{REPO}/archive/refs/heads/main.tar.gz"] = as_archive(tar)
 
     def request(self, version: str = "0.3.0", request_id: str = "abc123") -> None:
         self.cfg.update_dir.mkdir(parents=True, exist_ok=True)
@@ -252,14 +253,13 @@ class Env:
 
 @pytest.fixture
 def env(tmp_path: Path) -> Env:
-    pub, sign = keypair()
     cfg = Config(
         repo=REPO,
         app_root=tmp_path / "data" / "app",
         update_dir=tmp_path / "data" / "update",
         run_dir=tmp_path / "run" / "stockticker",
     )
-    e = Env(root=tmp_path, cfg=cfg, pub=pub, sign=sign)
+    e = Env(root=tmp_path, cfg=cfg)
     cfg.update_dir.mkdir(parents=True)
     return e
 

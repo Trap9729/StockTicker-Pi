@@ -2,8 +2,8 @@
 
 This folder turns a fresh Raspberry Pi OS Lite card into the StockTicker kiosk:
 it boots straight into the board, survives power cuts (read-only root plus a
-separate writable `/data` partition), updates itself from signed GitHub
-releases with automatic rollback, and is administered over SSH with keys only.
+separate writable `/data` partition), updates itself from the `main` branch
+on GitHub with automatic rollback, and is administered over SSH with keys only.
 
 > **Status: written on a PC, NOT yet run on a Pi.** The structure is copied
 > from PyroTV's `deploy/` (owner-tested on the same screen and Pi model), but
@@ -18,7 +18,7 @@ releases with automatic rollback, and is administered over SSH with keys only.
 |---|---|---|
 | `install.sh` | run from the checkout | One-shot, idempotent installer (`--dry-run`, `--yes`, `--dev`, ...) |
 | `stockticker.service` | `/etc/systemd/system/` | Backend: `uvicorn --app-dir /data/app/current/backend stockticker.main:app --factory` on `127.0.0.1:8080` as user `stockticker` |
-| `stockticker-updater.service` | `/etc/systemd/system/` | Root oneshot started by the app: installs the requested release (`python3 -m stockticker_updater install`) |
+| `stockticker-updater.service` | `/etc/systemd/system/` | Root oneshot started by the app: installs the requested version (`python3 -m stockticker_updater install`) |
 | `stockticker-updater-verify.service` | `/etc/systemd/system/` (enabled) | Root oneshot at boot: settles an update a power cut interrupted (`verify-pending`) |
 | `stockticker.env.example` | `/etc/stockticker.env` | Paths, update repository, sway output, session sockets |
 | `sway.conf` | `/opt/stockticker/deploy/` (used in place: `sway -c`, root-owned) | Kiosk compositor: output, touch mapping, window rules (kiosk + portal) |
@@ -32,7 +32,6 @@ releases with automatic rollback, and is administered over SSH with keys only.
 | `sshd-keyonly.conf` | `/etc/ssh/sshd_config.d/10-stockticker.conf` | No password login (only installed if you have a key) |
 | `nm-connectivity.conf` | `/etc/NetworkManager/conf.d/stockticker-connectivity.conf` | Connectivity check, so hotel login pages are detected |
 | `chromium-policy.json` | `/etc/chromium{,-browser}/policies/managed/stockticker.json` | No password manager, autofill or translate bubble |
-| `release-key.pub` | `/etc/stockticker/release-key.pub` | Public release-signing key. **Not created yet** (see [Making a release](#making-a-release)) |
 
 Also installed: the updater package (`updater/stockticker_updater`) to
 `/opt/stockticker-updater/`, and `/etc/stockticker/deploy-level` (`1`).
@@ -59,12 +58,12 @@ Also installed: the updater package (`updater/stockticker_updater`) to
 - **The app lives on `/data`**, not in the root: `/data/app/releases/<version>/`
   (code + its own venv), `/data/app/current` -> the active release, switched
   atomically by the updater. The **updater** lives in the read-only root
-  (`/opt/stockticker-updater`, system `python3` + apt `python3-cryptography`),
+  (`/opt/stockticker-updater`, system `python3`),
   so a broken release can never break the rollback.
 - **Updates**: the app writes `/data/update/request.json` and runs
   `systemctl start --no-block stockticker-updater.service` (allowed by the
-  polkit rule, nothing else is). The updater downloads, checks the Ed25519
-  signature with `/etc/stockticker/release-key.pub`, builds, switches,
+  polkit rule, nothing else is). The updater downloads
+  `main` from GitHub over HTTPS, checks the package, builds, switches,
   restarts the app and waits for the UI to report healthy; otherwise it
   switches back. At boot `stockticker-updater-verify.service` finishes any
   update a power cut interrupted.
@@ -167,16 +166,15 @@ boot `grep VERSION_CODENAME /etc/os-release` must print `bookworm`.
 
    Other options: `--disk /dev/mmcblk0`, `--root-size 12GiB`, `--country SE`,
    `--hostname stockticker`, `--repo owner/name`. Re-running is safe.
-   Read the summary at the end: it repeats every warning (for example a
-   missing release key or SSH password login left on). It is also printed
-   when a step fails half-way, then marked FAILED: do not reboot, fix the
+   Read the summary at the end: it repeats every warning (for example SSH
+   password login left on). It is also printed when a step fails half-way, then marked FAILED: do not reboot, fix the
    error and re-run.
 7. **Reboot**: `sudo reboot`. The touchscreen shows the board. Then check over
    SSH:
 
    ```
    sudo /opt/stockticker/deploy/overlay.sh status   # / overlay, /data ext4 on mmcblk0p3
-   readlink /data/app/current                       # releases/0.1.0
+   readlink /data/app/current                       # releases/<VERSION>
    curl -s 127.0.0.1:8080/api/health                # {"ok":true,...}
    ss -ltn | grep 8080                              # 127.0.0.1:8080 only
    ssh -o PreferredAuthentications=password <user>@<pi>   # from the PC: must be refused
@@ -193,14 +191,13 @@ boot `grep VERSION_CODENAME /etc/os-release` must print `bookworm`.
    mount. First, because the root is still the size of the OS image.
 3. `apt-get install`: `sway`, Chromium (`chromium-browser` if the Pi
    repository offers it, else `chromium`), `wvkbd`, `network-manager`,
-   `polkitd`, `iw`, `python3-venv`, `python3-cryptography`, `curl`, `rsync`,
+   `polkitd`, `iw`, `python3-venv`, `curl`, `rsync`,
    `parted`, `e2fsprogs`, `util-linux`, `dbus-user-session`,
    `fonts-dejavu-core`, `zram-tools`, `overlayroot` (not with `--dev`).
 4. User `stockticker`, its groups, `loginctl enable-linger`; the `/data`
    directories and their owners.
 5. `/etc/stockticker.env` (kept if it exists; uid and repository filled in).
-6. The updater to `/opt/stockticker-updater`; `/etc/stockticker/release-key.pub`
-   (if `deploy/release-key.pub` exists, else a warning) and `deploy-level`.
+6. The updater to `/opt/stockticker-updater`; `/etc/stockticker/deploy-level`.
 7. `deploy/` to `/opt/stockticker/deploy`; the three systemd units.
 8. polkit rule, sudoers (checked with `visudo -c` first), Chromium policy,
    journald in RAM, zram, UTC + timesyncd.
@@ -254,39 +251,38 @@ mount line).
 - If the Pi does not come up at all: put the card in a PC and remove
   `overlayroot=tmpfs:recurse=0` from `cmdline.txt` on `bootfs`.
 
-## Making a release
+## Publishing an update
 
-Done on the owner's PC; see `tools/release/make_release.py` for details.
+The device compares its version with `VERSION` on `main`. No key, tag or
+GitHub release is involved.
 
-1. **Once: the signing key** (needs the owner's go-ahead, ledger ruling R6;
-   not done yet). `python tools/release/keygen.py --out %USERPROFILE%\.stockticker\release-key`
-   writes the private key outside the repository and `deploy/release-key.pub`
-   into it. Commit only `deploy/release-key.pub`. Then get it onto the Pi
-   with the OS-level procedure below (until then `install.sh` warns
-   "Uppdateringar via appen är avstängda tills release-nyckeln finns" and the
-   updater refuses every download).
-2. **Each release**: bump `VERSION`, commit, then from a clean checkout:
+1. Get the change onto `main` **with a higher number in `VERSION`** (0.1.1 ->
+   0.1.2). Without the bump the device says it is up to date. So do not bump
+   it before `main` is ready to run.
+2. On the device: Settings > Uppdatering > "Sök efter uppdatering" >
+   "Installera". A version that does not start is rolled back by itself; fix
+   it and publish it with a new, higher number.
 
-   ```
-   python tools/release/make_release.py --key %USERPROFILE%\.stockticker\release-key --dry-run
-   python tools/release/make_release.py --key %USERPROFILE%\.stockticker\release-key
-   ```
+If `backend/pyproject.toml` got new dependencies, regenerate the lock first:
 
-   It builds `dist/stockticker-<v>.tar.gz`, signs it, checks the signature
-   against `deploy/release-key.pub` and publishes a GitHub release with `gh`.
-   On the device: Settings > Uppdatering > "Sök efter uppdatering".
-3. A release that needs something new in the OS (packages, units, ...) must
-   raise `deploy_level` in `release.json` above the device's
-   `/etc/stockticker/deploy-level`; the device then shows "Kräver
-   systemuppdatering via SSH" instead of installing it. Raise `DEPLOY_LEVEL`
-   in `install.sh` in the same change, and apply it with the procedure below.
+```
+uv pip compile backend/pyproject.toml --generate-hashes --python-version 3.11 --python-platform aarch64-unknown-linux-gnu -o requirements.lock
+```
+
+A change that needs something new in the OS (packages, units, `deploy/`,
+`updater/`) must raise `deploy_level` in `release.json` above the device's
+`/etc/stockticker/deploy-level`; the device then shows "Kräver
+systemuppdatering via SSH" instead of installing it. Raise `DEPLOY_LEVEL`
+in `install.sh` in the same change, and apply it with the procedure below.
+
+**Security:** updates run as root and are not signed. Anyone who can push to
+`main` controls the device, so keep two-factor login on the GitHub account.
 
 ## OS-level changes (overlay on)
 
 While the overlay is active, every change to `/` (`/etc/stockticker.env`,
 `/opt/...`, packages) is lost at the next reboot; `/data` is not affected.
-App updates do not need this; changes to the OS, the units, the updater, the
-release key or `/etc/stockticker.env` do:
+App updates do not need this; changes to the OS, the units, the updater or `/etc/stockticker.env` do:
 
 ```
 sudo /opt/stockticker/deploy/overlay.sh disable && sudo reboot
@@ -318,7 +314,7 @@ assumptions made on the PC (`docs/spike-results.md`, "Antaget (PC)").
       after reboot `findmnt /` is `overlay`, `findmnt /data` is `ext4` (rw),
       `/boot/firmware` is `ro`; re-running the installer reuses p3.
 - [ ] **Install checks** (Task 17 step 1): `readlink /data/app/current` ->
-      `releases/0.1.0`; `curl -s 127.0.0.1:8080/api/health`; `ss -ltn` shows
+      `releases/<VERSION>`; `curl -s 127.0.0.1:8080/api/health`; `ss -ltn` shows
       `127.0.0.1:8080` only; password SSH is refused.
 - [ ] **sway IPC socket** (R9): `ls /run/user/$(id -u stockticker)` shows
       `sway-ipc.sock` and `wayland-1`; `sudo -u stockticker

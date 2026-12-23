@@ -82,7 +82,7 @@ systemctl() { echo "SYSTEMCTL $*"; }
     script = body.removesuffix('main "$@"') + guard + stubs
     # SCRIPT_DIR becomes tmp_path: give it the deploy files (but never a release key).
     for path in DEPLOY.iterdir():
-        if path.is_file() and path.name not in ("install.sh", "release-key.pub"):
+        if path.is_file() and path.name != "install.sh":
             shutil.copyfile(path, tmp_path / path.name)
     (tmp_path / "run.sh").write_bytes(script.encode("utf-8"))
     return subprocess.run([bash, "run.sh"], cwd=tmp_path, capture_output=True, text=True,
@@ -414,7 +414,7 @@ def test_install_packages():
     install = INSTALL.read_text(encoding="utf-8")
     block = install[install.index("install_packages() {"):]
     block = block[: block.index("\n}\n")]
-    for pkg in ("sway", "wvkbd", "network-manager", "python3-venv", "python3-cryptography", "rsync",
+    for pkg in ("sway", "wvkbd", "network-manager", "python3-venv", "rsync",
                 "parted", "e2fsprogs", "zram-tools", "overlayroot", "fonts-dejavu-core", "polkitd", "iw", "curl"):
         assert re.search(rf"(^|\s|\(){re.escape(pkg)}(\s|\)|$)", block), pkg
     assert "chromium" in block
@@ -618,21 +618,10 @@ def test_updater_only_uses_its_own_data_dirs():
             assert literal in ("/data/app", "/data/update"), (path.name, literal)
 
 
-def test_missing_release_key_is_only_a_warning(tmp_path):
-    out = run_install_functions(tmp_path, 'KEY_SRC="$PWD/no-such-key.pub"\ninstall_keys\necho END\n')
+def test_deploy_level_is_written(tmp_path):
+    out = run_install_functions(tmp_path, "install_deploy_level\n")
     assert out.returncode == 0, out.stdout + out.stderr
-    assert "END" in out.stdout
-    assert "release-key.pub" not in out.stdout.replace("no-such-key.pub", "")
-    assert "Uppdateringar via appen är avstängda tills release-nyckeln finns" in out.stderr
     assert "WRITE /etc/stockticker/deploy-level" in out.stdout
-
-
-def test_present_release_key_is_installed(tmp_path):
-    (tmp_path / "key.pub").write_text("AAAA\n", encoding="utf-8")
-    out = run_install_functions(tmp_path, 'KEY_SRC="$PWD/key.pub"\ninstall_keys\n')
-    assert out.returncode == 0, out.stdout + out.stderr
-    assert "/etc/stockticker/release-key.pub" in out.stdout
-    assert "avstängda" not in out.stderr
 
 
 def test_deploy_level_is_one():

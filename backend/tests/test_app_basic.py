@@ -1,9 +1,13 @@
+from pathlib import Path
+
 import pytest
+
+VERSION = (Path(__file__).parents[2] / "VERSION").read_text("utf-8").strip()
 
 
 async def test_health(client):
     r = await client.get("/api/health")
-    assert r.json() == {"ok": True, "version": "0.1.0"}
+    assert r.json() == {"ok": True, "version": VERSION}
 
 
 async def test_index_served(client):

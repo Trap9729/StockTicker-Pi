@@ -1,8 +1,8 @@
-"""Fetching, unpacking and building one release.
+"""Fetching, unpacking and building one version of the app.
 
-Release assets (Global Constraints): tag vX.Y.Z with stockticker-X.Y.Z.tar.gz and
-stockticker-X.Y.Z.tar.gz.sig (raw Ed25519 signature over the tarball bytes). The tarball's top
-level is exactly VERSION, release.json, requirements.lock, backend/ and frontend/.
+The source is GitHub's tarball of the repository's main branch. Only VERSION, release.json,
+requirements.lock, backend/ and frontend/ are taken from it. There is no signature: the trust is
+HTTPS to github.com plus whoever may push to main (the owner's choice).
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from .versions import parse_version
 
 EXPECTED_TOP = frozenset({"VERSION", "release.json", "requirements.lock", "backend", "frontend"})
 TOP_FILES = frozenset({"VERSION", "release.json", "requirements.lock"})
+BRANCH = "main"
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.-]{1,100}")
 
 RunFn = Callable[..., tuple[int, str, str]]  # run(args: list[str], cwd: str | None = None)
@@ -34,18 +35,37 @@ class BuildError(RuntimeError):
     """Creating the venv or installing into it failed."""
 
 
-def asset_urls(repo: str, version: str) -> tuple[str, str]:
+def archive_url(repo: str) -> str:
     if not isinstance(repo, str) or not _REPO.fullmatch(repo) or repo.split("/")[1] in (".", ".."):
         raise ValueError(f"invalid repo {repo!r}")
-    if parse_version(version) is None:
-        raise ValueError(f"invalid version {version!r}")
-    tar = f"https://github.com/{repo}/releases/download/v{version}/stockticker-{version}.tar.gz"
-    return tar, tar + ".sig"
+    return f"https://github.com/{repo}/archive/refs/heads/{BRANCH}.tar.gz"
 
 
-def fetch(repo: str, version: str, http_get: Callable[[str], bytes]) -> tuple[bytes, bytes]:
-    tar_url, sig_url = asset_urls(repo, version)  # validates before any request
-    return http_get(tar_url), http_get(sig_url)
+def fetch(repo: str, http_get: Callable[[str], bytes]) -> bytes:
+    return http_get(archive_url(repo))  # validates before any request
+
+
+def repack(archive: bytes) -> bytes:
+    """GitHub's archive (everything under one `<repo>-main/` directory) -> a tarball with only the
+    app's own entries at the top level. What is kept is checked by _validated_members as usual."""
+    out = io.BytesIO()
+    try:
+        with _open(archive) as src, tarfile.open(fileobj=out, mode="w:gz", compresslevel=1) as dst:
+            roots: set[str] = set()
+            for m in src:
+                root, _, name = m.name.partition("/")
+                roots.add(root)
+                if name.split("/")[0] not in EXPECTED_TOP:
+                    continue  # docs/, deploy/, updater/, ...: not part of the app
+                info = tarfile.TarInfo(name)
+                info.type, info.mode, info.mtime, info.linkname = m.type, m.mode, m.mtime, m.linkname
+                info.size = m.size if m.isreg() else 0
+                dst.addfile(info, src.extractfile(m) if m.isreg() else None)
+    except (tarfile.TarError, EOFError, zlib.error, OSError) as e:
+        raise PackageError(f"corrupt archive: {e}") from e
+    if len(roots) != 1:
+        raise PackageError(f"expected one top-level directory, got {sorted(roots)[:5]}")
+    return out.getvalue()
 
 
 # --- tarball ----------------------------------------------------------------------------------
@@ -157,7 +177,7 @@ def read_manifest(directory: Path) -> dict:
 
 
 def peek_manifest(tar: bytes) -> dict:
-    """The manifest straight from the (already verified) tarball, before anything touches disk."""
+    """The manifest straight from the repacked tarball, before anything touches disk."""
     with _open(tar) as tf:
         members = {m.name: m for m in _validated_members(tf)}
 

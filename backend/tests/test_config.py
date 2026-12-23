@@ -2,12 +2,14 @@ from pathlib import Path
 
 from stockticker.config import load_config
 
+VERSION = (Path(__file__).parents[2] / "VERSION").read_text("utf-8").strip()
+
 
 def test_defaults():
     c = load_config({})
     assert c.data_dir == Path("/data")
     assert c.run_dir == Path("/run/stockticker")
-    assert c.version == "0.1.0"
+    assert c.version == VERSION
     assert c.fake_source is False and c.fake_hw is False
     assert c.sway_output == "HDMI-A-1"
     assert c.settings_path == Path("/data/settings.json")

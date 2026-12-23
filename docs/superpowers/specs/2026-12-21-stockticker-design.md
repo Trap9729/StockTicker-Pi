@@ -163,6 +163,7 @@ Klocka (vald tidszon), status för börserna som aktierna finns på, när kurser
 - Backend använder NetworkManager (`nmcli` eller D-Bus) med en polkit-regel, som PyroTV gör, så att appens användare får hantera wifi utan root.
 
 ## Uppdatering av appen (knapp i inställningarna)
+> **Ändrat 2026-12-23 (ägarens beslut):** inga signerade releaser. Enheten jämför sin version med `VERSION` på `main` och hämtar `main` direkt. Det som står nedan om releaser, versionsanteckningar och signering gäller inte längre; resten gäller.
 - Källan är **GitHub-releaser i ett publikt repo** (ingen nyckel behövs). Bara releaser som ägaren publicerat räknas; förhandsreleaser och vanliga commits ignoreras.
 - **"Sök efter uppdatering"** frågar GitHub om senaste release och visar till exempel "v1.3 finns, du har v1.2", med versionsanteckningarna och en knapp "Installera".
 - **Själva appen ligger på `/data`**, inte i den skrivskyddade roten:

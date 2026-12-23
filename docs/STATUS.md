@@ -21,7 +21,7 @@ Every task below follows the plan in `docs/superpowers/plans/2026-12-21-stocktic
 | 11 | Wi-Fi backend (nmcli), captive-portal window, a block on cross-site requests to the API |
 | 12 | Wi-Fi settings screen with the hotel login flow and the "Klar" bar |
 | 13 | In-app update check and install button, UI health handshake, touch calibration screen |
-| 14 | Root updater: Ed25519-signed releases, atomic switch, health wait, rollback (also after a power cut), release tooling |
+| 14 | Root updater: installs `main` from GitHub when `VERSION` is higher (was: Ed25519-signed releases; dropped at the owner's request), atomic switch, health wait, rollback (also after a power cut) |
 | 15 | Deployment (`deploy/`): installer, systemd units, sway/kiosk config, polkit, sudoers, key-only SSH drop-in (only when a valid key is found), README with a "Verifiera på Pi" checklist. Statically tested only: it has not been run on a Pi yet |
 
 Test counts at the last run on the PC:
@@ -44,14 +44,12 @@ Nothing. Task 16 is next.
   - touch wake while the HDMI output is off;
   - nmcli output formats (the terse parsing and the per-profile SSID query);
   - the symlink switch under power loss.
-- **Task 17:** install on the Pi, the acceptance test and the first signed release.
+- **Task 17:** install on the Pi, the acceptance test and the first in-app update.
 - **Final review of the whole branch.** It must also check the whole branch against the Global Constraints in the plan.
-- Merging `build/v0.1` into `main`.
 
 ## Waiting on the owner
 
-1. **OK to generate the release signing key** on the PC. The private key stays outside the repo, and only `deploy/release-key.pub` is committed. Until then, `install.sh` works but in-app updates stay off. It prints a warning about this.
-2. **A spare SD card with Raspberry Pi OS Lite 64-bit (Bookworm)** and the owner's SSH public key, plus the Pi's address and user name. Claude never types passwords. The owner types any Wi-Fi password.
+1. **A spare SD card with Raspberry Pi OS Lite 64-bit (Bookworm)** and the owner's SSH public key, plus the Pi's address and user name. Claude never types passwords. The owner types any Wi-Fi password.
 
 ## Known minor items left for the final review
 

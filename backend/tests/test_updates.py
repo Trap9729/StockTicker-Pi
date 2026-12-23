@@ -10,12 +10,12 @@ from stockticker.app import Deps, create_app
 from stockticker.events import EventBus
 from stockticker.proc import CmdResult
 from stockticker.quotes.fake import FakeSource
-from stockticker.updates import InstallError, UpdateManager, latest_release, parse_version
+from stockticker.updates import InstallError, UpdateManager, latest_version, parse_version
 
 
 @pytest.mark.parametrize(
     "t,v",
-    [("v1.2.3", (1, 2, 3)), ("1.10.0", (1, 10, 0)), ("v1.2", None), ("nightly", None), ("v1.2.3-rc1", None), ("", None)],
+    [("1.2.3", (1, 2, 3)), ("v1.2.3", None), ("1.2.3\n", None), ("1.10.0", (1, 10, 0)), ("1.2", None), ("nightly", None), ("1.2.3-rc1", None), ("", None)],
 )
 def test_parse_version(t, v):
     assert parse_version(t) == v
@@ -25,11 +25,12 @@ def _client(handler) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
-def _release_handler(tag: str, body: str = "Nytt"):
+def _version_handler(version: str):
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/repos/me/ticker/releases/latest"
-        assert request.headers["accept"] == "application/vnd.github+json"
-        return httpx.Response(200, json={"tag_name": tag, "body": body, "published_at": "2026-12-01T10:00:00Z"})
+        assert request.url.path == "/repos/me/ticker/contents/VERSION"
+        assert request.url.params["ref"] == "main"
+        assert request.headers["accept"] == "application/vnd.github.raw+json"
+        return httpx.Response(200, text=version + "\n")
 
     return handler
 
@@ -50,27 +51,26 @@ def _manager(config, handler, run=None, **kw):
     return UpdateManager(config, _client(handler), run=run or fake_run, bus=EventBus(), **kw), calls
 
 
-async def test_latest_release_parses(config):
-    async with _client(_release_handler("v0.2.0", "Anteckningar")) as c:
-        rel = await latest_release(c, "me/ticker")
-    assert (rel.version, rel.notes, rel.published_at) == ("0.2.0", "Anteckningar", "2026-12-01T10:00:00Z")
+async def test_latest_version_reads_main():
+    async with _client(_version_handler("0.2.0")) as c:
+        assert await latest_version(c, "me/ticker") == "0.2.0"
 
 
-async def test_latest_release_404_and_bad_tag_are_none():
+async def test_latest_version_missing_or_bad_is_none():
     async with _client(lambda r: httpx.Response(404)) as c:
-        assert await latest_release(c, "me/ticker") is None
-    async with _client(_release_handler("nightly")) as c:
-        assert await latest_release(c, "me/ticker") is None
+        assert await latest_version(c, "me/ticker") is None
+    async with _client(_version_handler("nightly")) as c:
+        assert await latest_version(c, "me/ticker") is None
 
 
 async def test_check_available(config):
-    m, _ = _manager(_config(config), _release_handler("v0.2.0", "Nytt"))
-    assert await m.check() == {"current": "0.1.0", "latest": "0.2.0", "available": True, "notes": "Nytt"}
+    m, _ = _manager(_config(config), _version_handler("0.2.0"))
+    assert await m.check() == {"current": "0.1.0", "latest": "0.2.0", "available": True}
 
 
-@pytest.mark.parametrize("tag", ["v0.1.0", "v0.0.9"])
+@pytest.mark.parametrize("tag", ["0.1.0", "0.0.9"])
 async def test_check_same_or_older_not_available(config, tag):
-    m, _ = _manager(_config(config), _release_handler(tag))
+    m, _ = _manager(_config(config), _version_handler(tag))
     assert (await m.check())["available"] is False
 
 
@@ -96,14 +96,14 @@ async def test_check_no_repo_makes_no_request(config):
 
 
 async def test_check_non_semver_current(config):
-    m, _ = _manager(_config(config, version="dev"), _release_handler("v0.2.0"))
+    m, _ = _manager(_config(config, version="dev"), _version_handler("0.2.0"))
     assert (await m.check())["available"] is False
 
 
 async def test_request_install_writes_request_and_starts_unit(config):
     cfg = _config(config, version="0.1.0")
     cfg = type(cfg)(**{**cfg.__dict__, "fake_hw": False})
-    m, calls = _manager(cfg, _release_handler("v0.2.0"))
+    m, calls = _manager(cfg, _version_handler("0.2.0"))
     m.request_install("0.2.0")
     req = json.loads((cfg.update_dir / "request.json").read_text("utf-8"))
     assert set(req) == {"version", "request_id", "requested_at"}
@@ -114,13 +114,13 @@ async def test_request_install_writes_request_and_starts_unit(config):
 
 async def test_request_install_failure_raises(config):
     cfg = type(config)(**{**config.__dict__, "fake_hw": False})
-    m, _ = _manager(cfg, _release_handler("v0.2.0"), run=lambda a: CmdResult(1, "", "boom"))
+    m, _ = _manager(cfg, _version_handler("0.2.0"), run=lambda a: CmdResult(1, "", "boom"))
     with pytest.raises(InstallError):
         m.request_install("0.2.0")
 
 
 async def test_request_install_fake_hw_skips_systemctl(config):
-    m, calls = _manager(config, _release_handler("v0.2.0"))  # conftest config has fake_hw=True
+    m, calls = _manager(config, _version_handler("0.2.0"))  # conftest config has fake_hw=True
     m.request_install("0.2.0")
     assert calls == []
     assert (config.update_dir / "request.json").exists()
@@ -129,7 +129,7 @@ async def test_request_install_fake_hw_skips_systemctl(config):
 
 async def test_request_install_oserror_becomes_install_error(config):
     cfg = type(config)(**{**config.__dict__, "fake_hw": False})
-    m, _ = _manager(cfg, _release_handler("v0.2.0"))
+    m, _ = _manager(cfg, _version_handler("0.2.0"))
     (cfg.update_dir / "request.json").mkdir()  # a directory in the way: the atomic rename fails
     with pytest.raises(InstallError):
         m.request_install("0.2.0")
@@ -152,7 +152,7 @@ def _write_status(config, **data):
 
 
 def test_status_without_request_is_idle(config):
-    m, _ = _manager(config, _release_handler("v0.2.0"))
+    m, _ = _manager(config, _version_handler("0.2.0"))
     assert m.status() == {"state": "idle"}
     _write_status(config, state="downloading", request_id="foreign")  # nobody asked: ignore
     assert m.status() == {"state": "idle"}
@@ -160,7 +160,7 @@ def test_status_without_request_is_idle(config):
 
 def test_status_requested_then_matching_then_foreign(config):
     clock = Clock()
-    m, _ = _manager(config, _release_handler("v0.2.0"), clock=clock)
+    m, _ = _manager(config, _version_handler("0.2.0"), clock=clock)
     m.request_install("0.2.0")
     assert m.status() == {"state": "requested", "version": "0.2.0"}
     _write_status(config, state="done", version="0.1.9", request_id="old-request")  # last time's result
@@ -172,16 +172,16 @@ def test_status_requested_then_matching_then_foreign(config):
 
 
 def test_status_survives_app_restart(config):
-    m, _ = _manager(config, _release_handler("v0.2.0"))
+    m, _ = _manager(config, _version_handler("0.2.0"))
     m.request_install("0.2.0")
     _write_status(config, state="switching", request_id=_request_id(config))
-    m2, _ = _manager(config, _release_handler("v0.2.0"))  # a new process: nothing in memory
+    m2, _ = _manager(config, _version_handler("0.2.0"))  # a new process: nothing in memory
     assert m2.status()["state"] == "switching"
 
 
 def test_status_times_out_after_60s_without_matching_status(config):
     clock = Clock()
-    m, _ = _manager(config, _release_handler("v0.2.0"), clock=clock)
+    m, _ = _manager(config, _version_handler("0.2.0"), clock=clock)
     m.request_install("0.2.0")
     clock.now += 59
     assert m.status()["state"] == "requested"
@@ -193,7 +193,7 @@ def test_status_times_out_after_60s_without_matching_status(config):
 
 def test_is_busy_follows_status(config):
     clock = Clock()
-    m, _ = _manager(config, _release_handler("v0.2.0"), clock=clock)
+    m, _ = _manager(config, _version_handler("0.2.0"), clock=clock)
     assert m.is_busy() is False
     m.request_install("0.2.0")
     assert m.is_busy() is True
@@ -212,7 +212,7 @@ async def test_polling_publishes_until_terminal(config):
     async def fake_sleep(_):
         _write_status(config, state=next(states), request_id=_request_id(config))
 
-    m = UpdateManager(config, _client(_release_handler("v0.2.0")), run=lambda a: CmdResult(0, "", ""), bus=bus, sleep=fake_sleep)
+    m = UpdateManager(config, _client(_version_handler("0.2.0")), run=lambda a: CmdResult(0, "", ""), bus=bus, sleep=fake_sleep)
     m.request_install("0.2.0")
     m.start_polling()
     await asyncio.wait_for(m._poll_task, 2)
@@ -222,7 +222,7 @@ async def test_polling_publishes_until_terminal(config):
 
 
 async def test_start_polling_noop_when_terminal(config):
-    m, _ = _manager(config, _release_handler("v0.2.0"))
+    m, _ = _manager(config, _version_handler("0.2.0"))
     m.start_polling()
     assert m._poll_task is None
 
@@ -249,7 +249,7 @@ def make_api(config):
 
 async def test_route_check_and_install(make_api, config):
     cfg = type(config)(**{**_config(config).__dict__, "fake_hw": False})
-    c, calls = await make_api(_release_handler("v0.2.0"), cfg)
+    c, calls = await make_api(_version_handler("0.2.0"), cfg)
     async with c:
         assert (await c.get("/api/update/check")).json()["available"] is True
         r = await c.post("/api/update/install", json={"version": "0.2.0"})
@@ -260,7 +260,7 @@ async def test_route_check_and_install(make_api, config):
 
 
 async def test_install_refused_when_not_available(make_api):
-    c, calls = await make_api(_release_handler("v0.1.0"))
+    c, calls = await make_api(_version_handler("0.1.0"))
     async with c:
         r = await c.post("/api/update/install", json={"version": "0.1.0"})
         assert r.status_code == 409
@@ -271,7 +271,7 @@ async def test_install_refused_when_not_available(make_api):
 
 async def test_install_failure_is_500_with_message(make_api, config):
     cfg = type(config)(**{**_config(config).__dict__, "fake_hw": False})
-    c, _ = await make_api(_release_handler("v0.2.0"), cfg, run=lambda a: CmdResult(1, "", "x"))
+    c, _ = await make_api(_version_handler("0.2.0"), cfg, run=lambda a: CmdResult(1, "", "x"))
     async with c:
         r = await c.post("/api/update/install", json={"version": "0.2.0"})
         assert r.status_code == 500
@@ -279,19 +279,19 @@ async def test_install_failure_is_500_with_message(make_api, config):
 
 
 async def test_health_ui_only_for_own_version(make_api, config):
-    c, _ = await make_api(_release_handler("v0.2.0"))
+    c, _ = await make_api(_version_handler("0.2.0"))
     async with c:
         r = await c.post("/api/health/ui", json={"version": "9.9.9"})
         assert r.status_code == 204
         assert not (config.run_dir / "healthy").exists()
-        r = await c.post("/api/health/ui", json={"version": config.version})
+        r = await c.post("/api/health/ui", json={"version": _config(config).version})
         assert r.status_code == 204
-    assert (config.run_dir / "healthy").read_text("utf-8") == config.version
+    assert (config.run_dir / "healthy").read_text("utf-8") == _config(config).version
 
 
 async def test_install_refused_while_one_is_running(make_api, config):
     cfg = type(config)(**{**_config(config).__dict__, "fake_hw": False})
-    c, calls = await make_api(_release_handler("v0.2.0"), cfg)
+    c, calls = await make_api(_version_handler("0.2.0"), cfg)
     async with c:
         assert (await c.post("/api/update/install", json={"version": "0.2.0"})).status_code == 202
         first = (config.update_dir / "request.json").read_text("utf-8")
@@ -314,7 +314,7 @@ async def test_route_install_runs_blocking_call_off_the_loop(make_api, config):
         seen.append(threading.get_ident())
         return CmdResult(0, "", "")
 
-    c, _ = await make_api(_release_handler("v0.2.0"), cfg, run=run)
+    c, _ = await make_api(_version_handler("0.2.0"), cfg, run=run)
     async with c:
         assert (await c.post("/api/update/install", json={"version": "0.2.0"})).status_code == 202
         await c._transport.app.state.updates.stop()
@@ -324,16 +324,16 @@ async def test_route_install_runs_blocking_call_off_the_loop(make_api, config):
 async def test_route_install_oserror_is_500_message(make_api, config):
     cfg = type(config)(**{**_config(config).__dict__, "fake_hw": False})
     (cfg.update_dir / "request.json").mkdir()
-    c, _ = await make_api(_release_handler("v0.2.0"), cfg)
+    c, _ = await make_api(_version_handler("0.2.0"), cfg)
     async with c:
         r = await c.post("/api/update/install", json={"version": "0.2.0"})
         assert (r.status_code, r.json()) == (500, {"error": "Kunde inte starta uppdateringen"})
 
 
 async def test_healthy_file_written_atomically(make_api, config):
-    c, _ = await make_api(_release_handler("v0.2.0"))
+    c, _ = await make_api(_version_handler("0.2.0"))
     async with c:
-        await c.post("/api/health/ui", json={"version": config.version})
+        await c.post("/api/health/ui", json={"version": _config(config).version})
     assert sorted(p.name for p in config.run_dir.iterdir()) == ["healthy"]  # no temp file left behind
 
 
@@ -344,7 +344,7 @@ async def test_concurrent_installs_serialised(config):
 
     async def slow_handler(request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(0.1)  # the GitHub round trip where the old guard let a second POST through
-        return _release_handler("v0.2.0")(request)
+        return _version_handler("0.2.0")(request)
 
     app = create_app(
         cfg,
@@ -366,7 +366,7 @@ async def test_concurrent_installs_serialised(config):
 
 def test_request_json_stays_for_the_whole_sequence(config):
     """Contract: the updater never deletes request.json; the next request replaces it."""
-    m, _ = _manager(config, _release_handler("v0.2.0"))
+    m, _ = _manager(config, _version_handler("0.2.0"))
     m.request_install("0.2.0")
     req = config.update_dir / "request.json"
     assert req.exists() and m.status()["state"] == "requested" and m.is_busy()

@@ -1,4 +1,4 @@
-"""Install, verify and roll back StockTicker releases. Runs as root from the read-only root fs.
+"""Install, verify and roll back versions of StockTicker. Runs as root from the read-only root fs.
 
 Safety rules this module is built around (the owner's previous device was bricked):
 - `current` only ever points at a fully built release (venv/.complete), switched atomically.
@@ -31,7 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import release, sign, status
+from . import release, status
 from .fsutil import read_small_file
 from .layout import AppLayout, LinkOps, exclusive_lock
 from .versions import is_newer, parse_version
@@ -39,7 +39,6 @@ from .versions import is_newer, parse_version
 log = logging.getLogger("stockticker_updater")
 
 ENV_FILE = Path("/etc/stockticker.env")
-KEY_FILE = Path("/etc/stockticker/release-key.pub")
 DEPLOY_LEVEL_FILE = Path("/etc/stockticker/deploy-level")
 UPDATE_DIR = Path("/data/update")
 RUN_DIR = Path("/run/stockticker")
@@ -51,7 +50,6 @@ KEEP_RELEASES = 2
 MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
 RUN_TIMEOUT_S = 30 * 60  # pip on a Pi 4 can take minutes
 
-MSG_SIGNATURE = "Signaturen stämmer inte"
 MSG_DOWNLOAD = "Kunde inte ladda ner uppdateringen"
 MSG_DEPLOY_LEVEL = "Kräver systemuppdatering via SSH"
 MSG_BAD_VERSION = "Ogiltig version"
@@ -78,7 +76,6 @@ class Config:
     app_root: Path = APP_ROOT
     update_dir: Path = UPDATE_DIR
     run_dir: Path = RUN_DIR
-    key_file: Path = KEY_FILE
     deploy_level_file: Path = DEPLOY_LEVEL_FILE
     health_timeout: float = HEALTH_TIMEOUT_S
     boot_health_timeout: float = BOOT_HEALTH_TIMEOUT_S
@@ -98,7 +95,6 @@ class Deps:
     run: RunFn
     sleep: Callable[[float], None]
     clock: Callable[[], float]  # monotonic: deadlines must not jump when NTP sets the clock
-    pubkey_b64: str
     deploy_level: int
     wall_clock: Callable[[], float] = time.time  # only for the informational "started" field
     links: LinkOps | None = field(default=None)  # None: real symlinks
@@ -440,24 +436,21 @@ def _install_remote(cfg: Config, deps: Deps, layout: AppLayout, version: str, re
         report("failed", version, MSG_NOT_NEWER)
         return 1
     try:
-        tar, sig = release.fetch(cfg.repo, version, deps.http_get)
+        archive = release.fetch(cfg.repo, deps.http_get)
     except Exception:  # noqa: BLE001
         log.exception("download of %s failed", version)
         report("failed", version, MSG_DOWNLOAD)
         return 1
 
     report("verifying", version)
-    if not sign.verify(deps.pubkey_b64, tar, sig):
-        log.error("bad signature for %s", version)
-        report("failed", version, MSG_SIGNATURE)
-        return 1
     try:
+        tar = release.repack(archive)
         manifest = release.peek_manifest(tar)
     except release.PackageError:
         log.exception("bad package %s", version)
         report("failed", version, MSG_INSTALL)
         return 1
-    if manifest["version"] != version:
+    if manifest["version"] != version:  # main moved on since the app checked: search again
         log.error("package says %s, requested %s", manifest["version"], version)
         report("failed", version, MSG_WRONG_PACKAGE_VERSION)
         return 1
@@ -514,7 +507,7 @@ _COPY_IGNORE = shutil.ignore_patterns(".venv", "venv", "__pycache__", "*.pyc", "
 
 
 def install_local(cfg: Config, deps: Deps, source: Path) -> int:
-    """Install a trusted local checkout (no signature) and switch to it. No restart: install.sh
+    """Install a local checkout and switch to it. No restart: install.sh
     enables and starts the units itself."""
     layout = _layout(cfg, deps)
     with exclusive_lock(layout.lock_file) as locked:
@@ -615,15 +608,11 @@ def _run(args: list[str], cwd: str | None = None) -> tuple[int, str, str]:
 
 def real_deps(cfg: Config) -> Deps:
     try:
-        pub = cfg.key_file.read_text("ascii").strip()
-    except (OSError, UnicodeDecodeError):
-        pub = ""  # no key: every signature check fails, nothing gets installed
-    try:
         level = int(cfg.deploy_level_file.read_text("ascii").strip())
     except (OSError, ValueError, UnicodeDecodeError):
         level = 0  # unknown: the safe side, releases needing a level >= 1 are refused
     return Deps(http_get=_http_get, run=_run, sleep=time.sleep, clock=time.monotonic,
-                pubkey_b64=pub, deploy_level=max(level, 0))
+                deploy_level=max(level, 0))
 
 
 def _on_signal(signum, _frame) -> None:

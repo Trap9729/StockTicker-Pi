@@ -8,7 +8,7 @@ test("updateText: every state, Swedish texts with X/message substituted", () => 
   assert.equal(updateText({ state: "idle" }), "");
   assert.equal(updateText({ state: "requested", version: "1.3.0" }), "Startar uppdateringen…");
   assert.equal(updateText({ state: "downloading" }), "Laddar ner…");
-  assert.equal(updateText({ state: "verifying" }), "Kontrollerar signatur…");
+  assert.equal(updateText({ state: "verifying" }), "Kontrollerar paketet…");
   assert.equal(updateText({ state: "installing" }), "Installerar…");
   assert.equal(updateText({ state: "switching" }), "Startar om…");
   assert.equal(updateText({ state: "waiting_health" }), "Startar ny version…");
@@ -17,7 +17,7 @@ test("updateText: every state, Swedish texts with X/message substituted", () => 
     updateText({ state: "rolled_back", version: "1.2.0" }),
     "Den nya versionen startade inte. Gick tillbaka till 1.2.0.",
   );
-  assert.equal(updateText({ state: "failed", message: "Fel signatur" }), "Uppdateringen misslyckades: Fel signatur");
+  assert.equal(updateText({ state: "failed", message: "Fel version" }), "Uppdateringen misslyckades: Fel version");
 });
 
 test("updateText: fallback version, unknown state", () => {

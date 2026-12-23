@@ -162,7 +162,7 @@ export const sv = {
   "update.startFailed": "Kunde inte starta uppdateringen",
   "update.requested": "Startar uppdateringen…",
   "update.downloading": "Laddar ner…",
-  "update.verifying": "Kontrollerar signatur…",
+  "update.verifying": "Kontrollerar paketet…",
   "update.installing": "Installerar…",
   "update.switching": "Startar om…",
   "update.waitingHealth": "Startar ny version…",
