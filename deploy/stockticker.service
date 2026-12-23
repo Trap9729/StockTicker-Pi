@@ -41,7 +41,7 @@ ExecStart=/data/app/current/venv/bin/uvicorn --app-dir /data/app/current/backend
 # If the app stops (crash, update, restart) while night mode has the screen off,
 # nothing would turn it back on: power every output on. "-": failure is ignored
 # (e.g. sway not running yet).
-ExecStopPost=-/usr/bin/swaymsg output * power on
+ExecStopPost=-/usr/bin/swaymsg output * dpms on
 Restart=always
 RestartSec=2
 TimeoutStopSec=20

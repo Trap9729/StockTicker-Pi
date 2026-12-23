@@ -28,8 +28,8 @@ def test_sway_display_runs_swaymsg():
     assert display.set_power(False) is True
     assert display.set_power(True) is True
     assert calls == [
-        ["swaymsg", "output", "HDMI-A-1", "power", "off"],
-        ["swaymsg", "output", "HDMI-A-1", "power", "on"],
+        ["swaymsg", "output", "HDMI-A-1", "dpms", "off"],
+        ["swaymsg", "output", "HDMI-A-1", "dpms", "on"],
     ]
 
 

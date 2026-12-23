@@ -33,14 +33,19 @@ class Display(Protocol):
 
 
 class SwayDisplay:
-    """Blocking (runs swaymsg): call it from a thread."""
+    """Blocking (runs swaymsg): call it from a thread.
+
+    Off stops the HDMI signal itself (the vc4 driver shuts down the pixel clock and the PHY), not
+    just the picture. "dpms", not "power": sway 1.7 only knows "dpms", and newer versions keep it
+    as an alias.
+    """
 
     def __init__(self, output: str, run: Callable[[list[str]], CmdResult] = run_cmd) -> None:
         self.output = output
         self.run = run
 
     def set_power(self, on: bool) -> bool:
-        r = self.run(["swaymsg", "output", self.output, "power", "on" if on else "off"])
+        r = self.run(["swaymsg", "output", self.output, "dpms", "on" if on else "off"])
         return r.returncode == 0
 
 

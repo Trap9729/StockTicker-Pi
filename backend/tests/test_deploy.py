@@ -120,7 +120,7 @@ def test_app_unit_basics():
 def test_app_unit_turns_the_screen_back_on_after_it_stops():
     unit = read("stockticker.service")
     posts = unit_values(unit, "ExecStopPost")
-    assert any(p.startswith("-") and "swaymsg" in p and "power on" in p for p in posts), posts
+    assert any(p.startswith("-") and "swaymsg" in p and "dpms on" in p for p in posts), posts
 
 
 def test_main_docstring_matches_the_unit():

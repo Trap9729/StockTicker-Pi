@@ -370,7 +370,7 @@ assumptions made on the PC (`docs/spike-results.md`, "Antaget (PC)").
 - [ ] **Wi-Fi country**: changing it in the settings runs `sudo -n iw reg set`
       without a password prompt (`iw reg get`).
 - [ ] **Touch wakes the screen while off** (R9): set a night window; the
-      output goes off (`swaymsg output HDMI-A-1 power off`); a tap wakes it
+      output goes off (`swaymsg output HDMI-A-1 dpms off`); a tap wakes it
       (TouchWaker reads `/dev/input/event*`, group `input`). After
       `sudo systemctl restart stockticker` during "off", the screen comes back
       on (`ExecStopPost`).
